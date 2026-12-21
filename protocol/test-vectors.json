@@ -37,5 +37,19 @@
       "insecure_lock": "IpYI4lQZacPRWck9Z1feyLnT+NkBDYK/lR+lwNm0EM8=",
       "system_denied": "LDAO6QZwajgWfqifyo/+wS78WiR4wbzu35DI8GuQwwU="
     }
+  },
+  "gesture": {
+    "pair_key_b64": "Rd3d5iJlUUaTZy/TEa1lnx3R8piw1nULAYLpTvecs0Q=",
+    "pc_id": "pc-11111111-1111-4111-8111-111111111111",
+    "phone_id": "phone-22222222-2222-4222-8222-222222222222",
+    "request_id_b64": "ICEiIyQlJicoKSorLC0uLw==",
+    "challenge_b64": "MDEyMzQ1Njc4OTo7PD0+Pw==",
+    "gesture": "swipe_up",
+    "gesture_tag_b64": "iLHkLVhVIbeC6stYNfIGYnsKrSQrz3VPDc8jtHlTYUg=",
+    "result_tags_b64": {
+      "swiped": "REfv50jwifBRDRqJsxl4uxfFIEV5xUUyo1/8L/xF5Dw=",
+      "accessibility_required": "6GCVkTs4Bnv84egpoW6kZVPiegueARZ0dB+Dx3cdGfA=",
+      "gesture_failed": "EFMi+K61NQkMYMu0M+M1KGwxqZ7xkRLUg8XoAOH3Pp0="
+    }
   }
 }

@@ -9,6 +9,8 @@ from phonelock.crypto import (
     confirm_mac,
     derive_pair_material,
     ecdh,
+    gesture_result_tag,
+    gesture_tag,
     lock_tag,
     private_key_from_scalar,
     public_key_der,
@@ -61,3 +63,30 @@ def test_shared_lock_vector() -> None:
     assert b64e(lock_tag(key, lock["pc_id"], lock["phone_id"], request_id, challenge)) == lock["lock_tag_b64"]
     for status, expected in lock["result_tags_b64"].items():
         assert b64e(result_tag(key, lock["pc_id"], lock["phone_id"], request_id, challenge, status)) == expected
+
+
+def test_shared_gesture_vector() -> None:
+    gesture = VECTORS["gesture"]
+    key = b64d(gesture["pair_key_b64"])
+    request_id = b64d(gesture["request_id_b64"])
+    challenge = b64d(gesture["challenge_b64"])
+    name = gesture["gesture"]
+    assert (
+        b64e(gesture_tag(key, gesture["pc_id"], gesture["phone_id"], request_id, challenge, name))
+        == gesture["gesture_tag_b64"]
+    )
+    for status, expected in gesture["result_tags_b64"].items():
+        assert (
+            b64e(
+                gesture_result_tag(
+                    key,
+                    gesture["pc_id"],
+                    gesture["phone_id"],
+                    request_id,
+                    challenge,
+                    name,
+                    status,
+                )
+            )
+            == expected
+        )

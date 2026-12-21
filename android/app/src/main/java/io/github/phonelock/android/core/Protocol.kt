@@ -30,6 +30,7 @@ object Protocol {
     const val PAIR_CONNECT_TIMEOUT_MS = 5_000L
     const val LOCK_TIMEOUT_MS = 5_000L
     const val LOCK_CONNECT_TIMEOUT_MS = 3_000L
+    const val GESTURE_TIMEOUT_MS = 5_000L
 
     const val KIND_PC = "pc"
     const val KIND_PHONE = "phone"
@@ -38,6 +39,11 @@ object Protocol {
     const val STATUS_ADMIN_REQUIRED = "admin_required"
     const val STATUS_INSECURE_LOCK = "insecure_lock"
     const val STATUS_SYSTEM_DENIED = "system_denied"
+
+    const val GESTURE_SWIPE_UP = "swipe_up"
+    const val STATUS_SWIPED = "swiped"
+    const val STATUS_ACCESSIBILITY_REQUIRED = "accessibility_required"
+    const val STATUS_GESTURE_FAILED = "gesture_failed"
 }
 
 class ProtocolException(message: String) : Exception(message)

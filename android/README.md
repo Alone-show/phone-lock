@@ -20,7 +20,7 @@ cd phone-lock/android
 
 仓库根目录的 `scripts/build_apk.sh` 会读取 `PHONELOCK_KEYSTORE_FILE`、`PHONELOCK_KEYSTORE_PASSWORD`、`PHONELOCK_KEY_ALIAS`、`PHONELOCK_KEY_PASSWORD` 环境变量（本地也可放在 `~/.config/phonelock-release/keystore.env`），执行 `assembleRelease`，把签名 APK 复制到 `dist/phonelock-<版本>.apk`，并用 `apksigner` 校验签名。
 
-`PHONELOCK_VERSION` 和 `PHONELOCK_VERSION_CODE` 可以覆盖 versionName/versionCode；默认分别是 `1.0.2` 和 `1`。没有签名配置时 release 构建不会生成可发布的签名 APK，构建脚本会直接报错。
+`PHONELOCK_VERSION` 和 `PHONELOCK_VERSION_CODE` 可以覆盖 versionName/versionCode；默认分别是 `1.0.3` 和 `1`。没有签名配置时 release 构建不会生成可发布的签名 APK，构建脚本会直接报错。
 
 GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secrets 完成同样的构建。
 
@@ -44,13 +44,17 @@ GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secre
 
 ## 开机恢复
 
-`BootReceiver` 在 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED` 和 `USER_UNLOCKED` 时，如果用户之前开启过锁屏服务，会恢复 `LockForegroundService`；不会自动弹出 App 界面。部分 vivo/OPPO/小米机型还需要在系统设置里手动允许“自启动/后台高耗电”，否则系统会拦截开机广播或后台启动。
+`BootReceiver` 在 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED` 和 `USER_UNLOCKED` 时，如果用户之前开启过锁屏服务，会尝试恢复 `LockForegroundService`；不会自动弹出 App 界面。部分 vivo/OPPO/小米机型还需要在系统设置里手动允许“自启动/后台高耗电”，否则系统会拦截开机广播或后台启动；应用更新后如果后台拉起被限制，打开一次 App 即可恢复服务。
 
 ## 指纹兼容模式
 
 默认锁屏路径是 `DevicePolicyManager.lockNow()`，Android 会要求下一次使用强认证（PIN/图案/密码）解锁。可选的“指纹兼容模式”在用户开启“快捷锁屏”无障碍服务后，优先调用 `AccessibilityService.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)` 模拟按电源键；服务不可用时回退到 `lockNow()`。
 
-无障碍服务配置声明 `canRetrieveWindowContent="false"`，只接收窗口状态变化事件但不处理，不读取屏幕内容。Android 13+ 侧载应用可能需要在“应用信息”里允许“受限设置”后才能开启无障碍服务。
+无障碍服务配置声明 `canRetrieveWindowContent="false"`、`canPerformGestures="true"`，只接收窗口状态变化事件但不处理，不读取屏幕内容。Android 13+ 侧载应用可能需要在“应用信息”里允许“受限设置”后才能开启无障碍服务。
+
+## 短视频下滑
+
+`GestureRequestHandler` 处理电脑发起的 `gesture_begin` 请求，使用与锁屏相同但标签独立的 HMAC 挑战-应答。认证通过后调用 `LockAccessibilityService.swipeUp()`，通过 `dispatchGesture` 在屏幕中央从下往上滑一次；服务未连接返回 `accessibility_required`，系统未完成手势返回 `gesture_failed`，成功返回 `swiped`。下滑不会锁屏或解锁。
 
 ## 安全边界
 
@@ -73,6 +77,7 @@ GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secre
 - 通过电脑端 CLI 与全局热键各触发一次真实锁屏，手机进入锁屏界面；手机已息屏时再次请求也返回成功。
 - 手机端在线状态和通知：电脑端运行时显示“已连接电脑”，电脑端退出后显示“未连接电脑”；重新启动电脑端后恢复。
 - 指纹兼容模式：开启无障碍服务后，电脑发起锁屏，手机可用指纹解锁（vivo Android 17 实测）。
+- 短视频下滑：电脑端 CLI 和全局快捷键触发，手机在短视频界面切到下一个视频（vivo Android 17 实测）。
 
 验证中发现并修复了一个问题：Android 上无参 `MulticastSocket()` 已经绑定到临时端口，
 再 `bind(53319)` 会失败，导致 UDP 发现没有监听；改为 `MulticastSocket(null)` 后正常。

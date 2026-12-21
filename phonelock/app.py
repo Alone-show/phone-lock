@@ -56,6 +56,7 @@ from .constants import (
 )
 from .discovery import DiscoveryService, Peer
 from .errors import ConfigError, DiscoveryError
+from .gesture import GestureOutcome, gesture_phone
 from .input_hotkey import (
     Hotkey,
     HotkeyRecorder,
@@ -65,7 +66,7 @@ from .input_hotkey import (
 )
 from .lock import LockOutcome, lock_phone
 from .logging_setup import setup_logging
-from .messages import lock_message, pair_message
+from .messages import gesture_message, lock_message, pair_message
 from .pairing import (
     DeviceIdentity,
     PairPrompt,
@@ -170,6 +171,13 @@ class LockReport:
     phone_name: str
 
 
+@dataclass(frozen=True)
+class GestureReport:
+    outcome: GestureOutcome
+    phone_id: str
+    phone_name: str
+
+
 class PairPromptHandle:
     """A blocking hand-off between a network worker and the Qt dialog."""
 
@@ -214,6 +222,8 @@ class PhoneLockController(QObject):
     pairFailed = Signal(str)
     lockStarted = Signal(str)
     lockFinished = Signal(object)
+    gestureStarted = Signal(str)
+    gestureFinished = Signal(object)
     warning = Signal(str)
     stateChanged = Signal()
 
@@ -234,6 +244,7 @@ class PhoneLockController(QObject):
         self._prompt_lock = threading.Lock()
         self._pair_busy = False
         self._lock_busy = False
+        self._gesture_busy = False
         self._threads: set[threading.Thread] = set()
         self._repair_active()
 
@@ -247,6 +258,11 @@ class PhoneLockController(QObject):
     def lock_busy(self) -> bool:
         with self._state_lock:
             return self._lock_busy
+
+    @property
+    def gesture_busy(self) -> bool:
+        with self._state_lock:
+            return self._gesture_busy
 
     def _repair_active(self) -> None:
         peers = self.trust.peers()
@@ -486,6 +502,73 @@ class PhoneLockController(QObject):
         with self._state_lock:
             self._lock_busy = False
         self.lockFinished.emit(LockReport(outcome, phone.device_id, phone.name))
+
+    # ---------------------------------------------------------------- gesture
+    def gesture_active(self) -> None:
+        with self._state_lock:
+            if self._gesture_busy:
+                return
+            self._gesture_busy = True
+        phone = self.trust.get(self.config.active_phone_id) if self.config.active_phone_id else None
+        if phone is None:
+            self._finish_gesture_immediately("no_phone", "", "")
+            return
+
+        live = None
+        if self.discovery is not None:
+            live = next(
+                (
+                    peer
+                    for peer in self.discovery.snapshot()
+                    if peer.kind == KIND_PHONE and peer.device_id == phone.device_id
+                ),
+                None,
+            )
+        if live is not None:
+            host, port = live.host, live.port
+        elif phone.last_host and phone.last_port:
+            host, port = phone.last_host, phone.last_port
+        else:
+            self._finish_gesture_immediately("offline", phone.device_id, phone.name)
+            return
+
+        self.gestureStarted.emit(phone.name)
+        self._spawn(self._gesture_worker, phone, host, int(port))
+
+    def _finish_gesture_immediately(self, status: str, phone_id: str, phone_name: str) -> None:
+        with self._state_lock:
+            self._gesture_busy = False
+        self.gestureFinished.emit(GestureReport(GestureOutcome(status, False), phone_id, phone_name))
+
+    def _gesture_worker(self, phone: TrustedPeer, host: str, port: int) -> None:
+        started = time.monotonic()
+        try:
+            outcome = gesture_phone(
+                host,
+                port,
+                self.identity.device_id,
+                phone.device_id,
+                phone.pair_key,
+                timeout=LOCK_TIMEOUT,
+            )
+        except Exception:
+            log.exception("gesture worker failed")
+            outcome = GestureOutcome("unknown", False)
+        if outcome.success:
+            try:
+                self.trust.set_last_address(phone.device_id, host, port)
+            except ConfigError as exc:
+                log.error("cannot persist address after gesture: %s", exc)
+        log.info(
+            "gesture request to %s finished: status=%s verified=%s elapsed=%.0fms",
+            phone.device_id,
+            outcome.status,
+            outcome.verified,
+            (time.monotonic() - started) * 1000,
+        )
+        with self._state_lock:
+            self._gesture_busy = False
+        self.gestureFinished.emit(GestureReport(outcome, phone.device_id, phone.name))
 
     # --------------------------------------------------------------- threads
     def _spawn(self, target, *args) -> None:
@@ -961,6 +1044,7 @@ class TrayPopup(QWidget):
 
     lock_requested = Signal()
     edit_hotkey_requested = Signal()
+    edit_gesture_hotkey_requested = Signal()
     settings_requested = Signal()
     quit_requested = Signal()
 
@@ -1056,7 +1140,7 @@ class TrayPopup(QWidget):
 
         hotkey_row = QHBoxLayout()
         hotkey_row.setSpacing(6)
-        self.hotkey_label = QLabel("快捷键：…")
+        self.hotkey_label = QLabel("锁屏：…")
         self.hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
         self.edit_button = QPushButton("修改")
         self.edit_button.setFlat(True)
@@ -1066,6 +1150,19 @@ class TrayPopup(QWidget):
         hotkey_row.addWidget(self.hotkey_label, 1)
         hotkey_row.addWidget(self.edit_button)
         layout.addLayout(hotkey_row)
+
+        gesture_row = QHBoxLayout()
+        gesture_row.setSpacing(6)
+        self.gesture_hotkey_label = QLabel("下滑：…")
+        self.gesture_hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.edit_gesture_button = QPushButton("修改")
+        self.edit_gesture_button.setFlat(True)
+        self.edit_gesture_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.edit_gesture_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_gesture_button.clicked.connect(self.edit_gesture_hotkey_requested.emit)
+        gesture_row.addWidget(self.gesture_hotkey_label, 1)
+        gesture_row.addWidget(self.edit_gesture_button)
+        layout.addLayout(gesture_row)
 
         footer = QHBoxLayout()
         footer.setSpacing(6)
@@ -1093,10 +1190,12 @@ class TrayPopup(QWidget):
         detail: str,
         online: bool,
         hotkey_display: str,
+        gesture_hotkey_display: str,
         can_lock: bool,
         busy: bool,
     ) -> None:
-        self.hotkey_label.setText(f"快捷键：{hotkey_display}")
+        self.hotkey_label.setText(f"锁屏：{hotkey_display}")
+        self.gesture_hotkey_label.setText(f"下滑：{gesture_hotkey_display}")
         if target_name:
             self.target_label.setText(target_name)
             self.connection_label.setText("● 在线" if online else "● 离线")
@@ -1136,13 +1235,16 @@ class MainWindow(QMainWindow):
         self._cleaned = False
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
+        self._gesture_hotkey_active = False
         self._hotkey_hint_timer = QTimer(self)
         self._hotkey_hint_timer.setSingleShot(True)
         self._hotkey_hint_timer.setInterval(HOTKEY_HINT_DELAY_MS)
         self._hotkey_hint_timer.timeout.connect(self._show_hotkey_hint)
         self.tray: QSystemTrayIcon | None = None
         self.input_hotkey = InputHotkey(self.controller.config.hotkey_preferred, self)
+        self.gesture_hotkey = InputHotkey(self.controller.config.swipe_hotkey_preferred, self)
         self._hotkey_display = self.input_hotkey.display
+        self._gesture_hotkey_display = self.gesture_hotkey.display
 
         self.setWindowTitle(f"{APP_NAME_ZH} · 设置")
         self.setWindowIcon(app_icon())
@@ -1265,6 +1367,20 @@ class MainWindow(QMainWindow):
         hotkey_buttons.addWidget(self.shortcut_settings_button)
         hotkey_buttons.addStretch(1)
         hotkey_layout.addLayout(hotkey_buttons)
+        self.gesture_hotkey_label = QLabel("正在准备下滑快捷键…")
+        self.gesture_hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.gesture_hotkey_label.setWordWrap(True)
+        self.gesture_hotkey_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.edit_gesture_hotkey_button = QPushButton("修改下滑快捷键…")
+        self.edit_gesture_hotkey_button.clicked.connect(self.edit_gesture_hotkey)
+        hotkey_layout.addWidget(self.gesture_hotkey_label)
+        gesture_buttons = QHBoxLayout()
+        gesture_buttons.setSpacing(8)
+        gesture_buttons.addWidget(self.edit_gesture_hotkey_button)
+        gesture_buttons.addStretch(1)
+        hotkey_layout.addLayout(gesture_buttons)
         root.addWidget(hotkey_group)
 
         self.result_label = QLabel("")
@@ -1286,19 +1402,25 @@ class MainWindow(QMainWindow):
         tray.setToolTip(APP_NAME_ZH)
         menu = QMenu(self)
         lock_action = QAction("锁定当前手机", self)
+        gesture_action = QAction("下滑短视频", self)
         target_menu = QMenu("切换目标手机", self)
         target_menu.aboutToShow.connect(self._populate_target_menu)
         edit_hotkey_action = QAction("修改快捷键…", self)
+        edit_gesture_action = QAction("修改下滑快捷键…", self)
         show_action = QAction("打开设置…", self)
         quit_action = QAction("退出", self)
         lock_action.triggered.connect(self.controller.lock_active)
+        gesture_action.triggered.connect(self.controller.gesture_active)
         edit_hotkey_action.triggered.connect(self.edit_hotkey)
+        edit_gesture_action.triggered.connect(self.edit_gesture_hotkey)
         show_action.triggered.connect(self.show_window)
         quit_action.triggered.connect(self._quit)
         menu.addAction(lock_action)
+        menu.addAction(gesture_action)
         menu.addMenu(target_menu)
         menu.addSeparator()
         menu.addAction(edit_hotkey_action)
+        menu.addAction(edit_gesture_action)
         menu.addAction(show_action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -1315,6 +1437,9 @@ class MainWindow(QMainWindow):
         self.tray_popup = TrayPopup()
         self.tray_popup.lock_requested.connect(self._tray_popup_lock)
         self.tray_popup.edit_hotkey_requested.connect(self._tray_popup_edit_hotkey)
+        self.tray_popup.edit_gesture_hotkey_requested.connect(
+            self._tray_popup_edit_gesture_hotkey
+        )
         self.tray_popup.settings_requested.connect(self._tray_popup_open_settings)
         self.tray_popup.quit_requested.connect(self._tray_popup_quit)
 
@@ -1325,6 +1450,10 @@ class MainWindow(QMainWindow):
     def _tray_popup_edit_hotkey(self) -> None:
         self.tray_popup.hide()
         self.edit_hotkey()
+
+    def _tray_popup_edit_gesture_hotkey(self) -> None:
+        self.tray_popup.hide()
+        self.edit_gesture_hotkey()
 
     def _tray_popup_open_settings(self) -> None:
         self.tray_popup.hide()
@@ -1362,11 +1491,14 @@ class MainWindow(QMainWindow):
         self.controller.pairFailed.connect(self._on_pair_failed)
         self.controller.lockStarted.connect(self._on_lock_started)
         self.controller.lockFinished.connect(self._on_lock_finished)
+        self.controller.gestureStarted.connect(self._on_gesture_started)
+        self.controller.gestureFinished.connect(self._on_gesture_finished)
         self.controller.warning.connect(self._on_warning)
         self.controller.stateChanged.connect(self._refresh)
         self.portal.statusChanged.connect(self._on_hotkey_status)
         self.portal.activated.connect(self.controller.lock_active)
         self.input_hotkey.activated.connect(self.controller.lock_active)
+        self.gesture_hotkey.activated.connect(self.controller.gesture_active)
 
     # -------------------------------------------------------------- utilities
     def show_window(self) -> None:
@@ -1494,7 +1626,10 @@ class MainWindow(QMainWindow):
         self._update_tray_popup(snapshot)
         if self.tray is not None:
             active_name = snapshot.active.peer.name if snapshot.active is not None else "未选择手机"
-            self.tray.setToolTip(f"{APP_NAME_ZH} · {active_name} · {self._hotkey_display}")
+            self.tray.setToolTip(
+                f"{APP_NAME_ZH} · {active_name} · 锁屏 {self._hotkey_display}"
+                f" / 下滑 {self._gesture_hotkey_display}"
+            )
         self._update_buttons()
 
     def _update_tray_popup(self, snapshot: UiSnapshot) -> None:
@@ -1504,6 +1639,7 @@ class MainWindow(QMainWindow):
                 detail="还没有配对手机",
                 online=False,
                 hotkey_display=self._hotkey_display,
+                gesture_hotkey_display=self._gesture_hotkey_display,
                 can_lock=False,
                 busy=self.controller.lock_busy,
             )
@@ -1521,6 +1657,7 @@ class MainWindow(QMainWindow):
             detail=detail,
             online=online,
             hotkey_display=self._hotkey_display,
+            gesture_hotkey_display=self._gesture_hotkey_display,
             can_lock=not self.controller.lock_busy,
             busy=self.controller.lock_busy,
         )
@@ -1644,13 +1781,31 @@ class MainWindow(QMainWindow):
             self._notify("锁屏未完成", message, warning=True)
         self._refresh()
 
+    def _on_gesture_started(self, name: str) -> None:
+        self.result_label.setText(f"正在让「{name}」下滑到下一个短视频…")
+        self._update_buttons()
+
+    def _on_gesture_finished(self, report: GestureReport) -> None:
+        success, message = gesture_message(report.outcome)
+        name = report.phone_name or "手机"
+        if success:
+            self.result_label.setText(f"{message}（{name}）")
+            if self.controller.config.notify_on_success:
+                self._notify("短视频已切换", message)
+        else:
+            self.result_label.setText(f"{name}：{message}")
+            self._notify("下滑未完成", message, warning=True)
+        self._refresh()
+
     def _on_warning(self, message: str) -> None:
         self.result_label.setText(message)
 
     # ---------------------------------------------------------------- hotkey
     def start_hotkeys(self) -> None:
         """Prefer direct evdev detection; fall back to KDE's portal."""
-        if self._try_start_input_hotkey():
+        lock_ok = self._try_start_input_hotkey()
+        self._try_start_gesture_hotkey()
+        if lock_ok:
             return
         self.edit_hotkey_button.setVisible(True)
         self.retry_hotkey_button.setVisible(True)
@@ -1671,11 +1826,30 @@ class MainWindow(QMainWindow):
         self._hotkey_hint_timer.stop()
         log.info("global hotkey uses evdev listener (%s)", self.input_hotkey.display)
         self.hotkey_label.setText(
-            f"全局快捷键：{self.input_hotkey.display}（系统键盘监听，无需 KDE 配置）。"
+            f"锁屏快捷键：{self.input_hotkey.display}（系统键盘监听，无需 KDE 配置）。"
         )
         self.edit_hotkey_button.setVisible(True)
         self.retry_hotkey_button.setVisible(False)
         self.shortcut_settings_button.setVisible(False)
+        return True
+
+    def _try_start_gesture_hotkey(self) -> bool:
+        if not self.controller.config.input_hotkey_enabled:
+            self._gesture_hotkey_active = False
+            self.gesture_hotkey_label.setText("下滑快捷键：不可用（未启用系统键盘监听）。")
+            return False
+        ok, message = self.gesture_hotkey.start()
+        if not ok:
+            self._gesture_hotkey_active = False
+            log.info("evdev swipe hotkey unavailable: %s", message)
+            self.gesture_hotkey_label.setText(f"下滑快捷键：不可用（{message}）。")
+            return False
+        self._gesture_hotkey_active = True
+        self._gesture_hotkey_display = self.gesture_hotkey.display
+        log.info("swipe hotkey uses evdev listener (%s)", self.gesture_hotkey.display)
+        self.gesture_hotkey_label.setText(
+            f"下滑快捷键：{self.gesture_hotkey.display}（系统键盘监听，手指上滑切到下一个短视频）。"
+        )
         return True
 
     def _on_hotkey_status(self, state: str, trigger: str, detail: str) -> None:
@@ -1691,14 +1865,14 @@ class MainWindow(QMainWindow):
         self._hotkey_hint_timer.stop()
         if state == "starting":
             self.hotkey_label.setText(
-                "正在向 KDE 请求全局快捷键…如果桌面弹出确认窗口，请点确认/允许。"
+                "正在向 KDE 请求锁屏快捷键…如果桌面弹出确认窗口，请点确认/允许。"
             )
             self.retry_hotkey_button.setEnabled(False)
             self._hotkey_hint_timer.start()
         elif state == "bound":
             shown = trigger or "系统未分配键位"
             self._hotkey_display = shown
-            self.hotkey_label.setText(f"全局快捷键：{shown}。可在 KDE“系统设置 → 键盘 → 快捷键”里修改。")
+            self.hotkey_label.setText(f"锁屏快捷键：{shown}。可在 KDE“系统设置 → 键盘 → 快捷键”里修改。")
             self.retry_hotkey_button.setEnabled(True)
         else:
             fallback = _fallback_command()
@@ -1737,7 +1911,9 @@ class MainWindow(QMainWindow):
             )
 
     def _retry_hotkey(self) -> None:
-        if self._try_start_input_hotkey():
+        lock_ok = self._try_start_input_hotkey()
+        self._try_start_gesture_hotkey()
+        if lock_ok:
             return
         self.portal.start(self.controller.config.hotkey_preferred)
 
@@ -1748,34 +1924,83 @@ class MainWindow(QMainWindow):
         self.input_hotkey = InputHotkey(text, self)
         self.input_hotkey.activated.connect(self.controller.lock_active)
 
+    def _replace_gesture_hotkey(self, text: str) -> None:
+        old = self.gesture_hotkey
+        old.stop()
+        old.deleteLater()
+        self.gesture_hotkey = InputHotkey(text, self)
+        self.gesture_hotkey.activated.connect(self.controller.gesture_active)
+
     def edit_hotkey(self) -> None:
         """Open the recorder while the current global listener is paused."""
         self.show_window()
         old_text = self.controller.config.hotkey_preferred
         self.input_hotkey.stop()
         self._input_hotkey_active = False
+        self.gesture_hotkey.stop()
+        self._gesture_hotkey_active = False
         self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
-        self.hotkey_label.setText(f"正在修改快捷键（当前 {self._hotkey_display}）…")
+        self.hotkey_label.setText(f"正在修改锁屏快捷键（当前 {self._hotkey_display}）…")
 
         dialog = HotkeyDialog(old_text, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
             new_text = dialog.result_text
             if new_text != old_text:
-                old_config = self.controller.config.hotkey_preferred
-                self.controller.config.hotkey_preferred = new_text
-                try:
-                    save_config(self.controller.config)
-                except ConfigError as exc:
-                    self.controller.config.hotkey_preferred = old_config
-                    self.result_label.setText(f"保存快捷键失败：{exc}")
-                    self.start_hotkeys()
-                    return
-                self._replace_input_hotkey(new_text)
-                new_hotkey = parse_qt_hotkey(new_text)
-                display = new_hotkey.display if new_hotkey is not None else new_text
-                self._hotkey_display = display
-                self.result_label.setText(f"快捷键已更新为 {display}。")
+                if new_text == self.controller.config.swipe_hotkey_preferred:
+                    self.result_label.setText("锁屏快捷键不能和下滑快捷键相同。")
+                else:
+                    old_config = self.controller.config.hotkey_preferred
+                    self.controller.config.hotkey_preferred = new_text
+                    try:
+                        save_config(self.controller.config)
+                    except ConfigError as exc:
+                        self.controller.config.hotkey_preferred = old_config
+                        self.result_label.setText(f"保存快捷键失败：{exc}")
+                        self.start_hotkeys()
+                        return
+                    self._replace_input_hotkey(new_text)
+                    new_hotkey = parse_qt_hotkey(new_text)
+                    display = new_hotkey.display if new_hotkey is not None else new_text
+                    self._hotkey_display = display
+                    self.result_label.setText(f"锁屏快捷键已更新为 {display}。")
+        self.start_hotkeys()
+
+    def edit_gesture_hotkey(self) -> None:
+        """Open the recorder for the optional swipe hotkey with both listeners paused."""
+        self.show_window()
+        old_text = self.controller.config.swipe_hotkey_preferred
+        self.input_hotkey.stop()
+        self._input_hotkey_active = False
+        self.gesture_hotkey.stop()
+        self._gesture_hotkey_active = False
+        self.portal.stop(join=True)
+        self._hotkey_hint_timer.stop()
+        self.gesture_hotkey_label.setText(
+            f"正在修改下滑快捷键（当前 {self._gesture_hotkey_display}）…"
+        )
+
+        dialog = HotkeyDialog(old_text, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
+            new_text = dialog.result_text
+            if new_text != old_text:
+                if new_text == self.controller.config.hotkey_preferred:
+                    self.result_label.setText("下滑快捷键不能和锁屏快捷键相同。")
+                else:
+                    old_config = self.controller.config.swipe_hotkey_preferred
+                    self.controller.config.swipe_hotkey_preferred = new_text
+                    try:
+                        save_config(self.controller.config)
+                    except ConfigError as exc:
+                        self.controller.config.swipe_hotkey_preferred = old_config
+                        self.result_label.setText(f"保存下滑快捷键失败：{exc}")
+                        self.start_hotkeys()
+                        return
+                    self._replace_gesture_hotkey(new_text)
+                    new_hotkey = parse_qt_hotkey(new_text)
+                    display = new_hotkey.display if new_hotkey is not None else new_text
+                    self._gesture_hotkey_display = display
+                    self.result_label.setText(f"下滑快捷键已更新为 {display}。")
         self.start_hotkeys()
 
     # ---------------------------------------------------------------- system
@@ -1807,6 +2032,7 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 pass
         self.input_hotkey.stop()
+        self.gesture_hotkey.stop()
         self.portal.stop(join=True)
         self.controller.stop()
         if self.tray is not None:
@@ -1896,7 +2122,8 @@ def run_gui(*, show_window: bool = False, debug: bool = False) -> int:
             if not window.isVisible():
                 window._notify(
                     "快捷锁屏正在托盘运行",
-                    f"按 {window._hotkey_display} 锁定手机；左键托盘图标打开面板，右键打开菜单。",
+                    f"按 {window._hotkey_display} 锁屏；按 {window._gesture_hotkey_display} 下滑短视频；"
+                    "左键托盘图标打开面板，右键打开菜单。",
                 )
 
         QTimer.singleShot(800, announce_tray)

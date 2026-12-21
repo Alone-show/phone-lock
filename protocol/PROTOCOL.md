@@ -1,16 +1,16 @@
 # PhoneLock 局域网协议（v1）
 
-PhoneLock 只做一件事：让已配对的电脑请求手机立即锁屏。协议不依赖账号、云服务或 ADB。
+PhoneLock 让已配对的电脑请求手机立即锁屏，或让手机下滑一次（切到下一个短视频）。协议不依赖账号、云服务或 ADB。
 
 ## 1. 传输与帧
 
 - 发现：UDP 端口 `53319`，组播组 `224.0.0.167`，同时发往各 IPv4 接口的广播地址。
-- 控制：TCP 端口 `53320`。配对和锁屏都用这个端口；每台设备都监听它。
+- 控制：TCP 端口 `53320`。配对、锁屏和下滑手势都用这个端口；每台设备都监听它。
 - 所有 TCP 消息采用同一帧格式：`4 字节大端无符号长度 N` + `N 字节 UTF-8 JSON`。`1 <= N <= 65536`。JSON 顶层必须是对象。
 - 所有消息都有 `"v": 1` 和 `"type"`。`v` 不匹配、类型未知、帧过大或 JSON 非法时直接断开。未知字段忽略。
 - 字符串为 UTF-8。二进制字段用标准 Base64（带 `=` 填充）。
 - 长度限制：`device_id` 1–64 个字符，字符集 `[A-Za-z0-9._-]`；`name` 原值不超过 64 个 UTF-8 字节；`kind` 只能是 `pc` 或 `phone`；随机数、`request_id`、`nonce` 固定 16 字节；端口 1–65535。
-- 每次连接只处理一个配对或一次锁屏请求，结束后关闭。
+- 每次连接只处理一个配对、一次锁屏请求或一次手势请求，结束后关闭。
 
 ## 2. 发现消息（UDP）
 
@@ -123,9 +123,51 @@ confirm_mac = HMAC-SHA256(pair_key, "phonelock/v1/confirm" || lp(SHA-256(T)))
 
 `nonce` 每次连接重新生成、连接结束即失效，因此不需要比较两端时钟。服务端可以对异常请求限速并在超时后断开。
 
-## 6. 安全边界
+## 6. 短视频下滑
 
-- 威胁模型针对同一局域网内的其他设备。配对码由两端用户核对，用于发现中间人；之后锁屏请求由 `pair_key` 的 HMAC 认证，未配对设备不能触发锁屏。
-- 不加密发现公告和锁屏报文内容。锁屏不是敏感数据；协议不传输消息、文件、密码或解锁能力。
+只有电脑向手机发起。它和锁屏共用 `pair_key`、TCP 53320 与配对流程，但使用独立的 HMAC 标签，锁屏的 `lock_commit` 不能重放到手势请求上。
+
+1. 电脑发送：
+   ```json
+   {"v":1,"type":"gesture_begin","pc_id":"...","phone_id":"...",
+    "request_id":"<b64>","gesture":"swipe_up"}
+   ```
+   当前唯一支持的 `gesture` 是 `swipe_up`：手指从屏幕下方滑到上方，对应短视频的“下一个”。
+2. 手机查配对记录并确认 `phone_id` 是自己；未知/不匹配时回复 `gesture_reject`（`reason=unknown_peer`）。否则生成随机 `nonce` 并回复：
+   ```json
+   {"v":1,"type":"gesture_challenge","request_id":"<b64>","nonce":"<b64>"}
+   ```
+3. 电脑计算并发送：
+   ```json
+   {"v":1,"type":"gesture_commit","request_id":"<b64>","tag":"<b64>"}
+   ```
+   ```
+   tag = HMAC-SHA256(pair_key,
+       "phonelock/v1/gesture" || lp(pc_id) || lp(phone_id) ||
+       lp(request_id) || lp(nonce) || lp(gesture))
+   ```
+4. 手机常量时间验证 `tag`。不通过就关闭连接，不执行手势，也不返回带签名的结果。通过后检查可选的“指纹兼容模式”无障碍服务：
+   - 服务未连接：`accessibility_required`；
+   - 已连接但系统没有完成手势：`gesture_failed`；
+   - 手势完成：`swiped`。
+   回复：
+   ```json
+   {"v":1,"type":"gesture_result","request_id":"<b64>","gesture":"swipe_up",
+    "status":"swiped","tag":"<b64>"}
+   ```
+   ```
+   result_tag = HMAC-SHA256(pair_key,
+       "phonelock/v1/gesture-result" || lp(pc_id) || lp(phone_id) ||
+       lp(request_id) || lp(nonce) || lp(gesture) || lp(status))
+   ```
+5. 电脑验证 `request_id`、`gesture` 和 `result_tag`。只有 `status == "swiped"` 且 HMAC 正确才算成功。
+
+手势通过 Android 无障碍服务 `dispatchGesture` 执行；该服务不读取窗口内容。手势只能在手机屏幕点亮且位于短视频界面时产生预期效果，否则可能返回 `gesture_failed` 或滑到别的位置。
+
+## 7. 安全边界
+
+- 威胁模型针对同一局域网内的其他设备。配对码由两端用户核对，用于发现中间人；之后锁屏/手势请求由 `pair_key` 的 HMAC 认证，未配对设备不能触发。
+- 不加密发现公告、锁屏或手势报文内容。锁屏/手势不是敏感数据；协议不传输消息、文件、密码或解锁能力。
+- 手势使用独立的标签；只有已配对电脑能触发。手势本身不会锁屏或解锁手机。
 - V1 没有前向保密：`pair_key` 一旦泄露，之前抓到的锁屏流量中若含有可重放的挑战，理论上需要同时知道手机每次的新随机数；挑战不会复用。重新配对会替换密钥。
 - 协议只使用成熟原语（P-256 ECDH、SHA-256、HKDF-SHA256、HMAC-SHA256），不自定义密码算法。Python 与 Kotlin 实现必须通过同一组 `protocol/test-vectors.json`。

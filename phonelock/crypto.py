@@ -27,6 +27,8 @@ SAS_INFO_PREFIX = b"phonelock/v1/sas"
 CONFIRM_LABEL = b"phonelock/v1/confirm"
 LOCK_LABEL = b"phonelock/v1/lock"
 RESULT_LABEL = b"phonelock/v1/result"
+GESTURE_LABEL = b"phonelock/v1/gesture"
+GESTURE_RESULT_LABEL = b"phonelock/v1/gesture-result"
 
 CURVE = ec.SECP256R1()
 
@@ -171,5 +173,45 @@ def result_tag(
         + lp_text(phone_id)
         + lp(request_id)
         + lp(challenge)
+        + lp_text(status),
+    )
+
+
+def gesture_tag(
+    pair_key: bytes,
+    pc_id: str,
+    phone_id: str,
+    request_id: bytes,
+    challenge: bytes,
+    gesture: str,
+) -> bytes:
+    return hmac_sha256(
+        pair_key,
+        GESTURE_LABEL
+        + lp_text(pc_id)
+        + lp_text(phone_id)
+        + lp(request_id)
+        + lp(challenge)
+        + lp_text(gesture),
+    )
+
+
+def gesture_result_tag(
+    pair_key: bytes,
+    pc_id: str,
+    phone_id: str,
+    request_id: bytes,
+    challenge: bytes,
+    gesture: str,
+    status: str,
+) -> bytes:
+    return hmac_sha256(
+        pair_key,
+        GESTURE_RESULT_LABEL
+        + lp_text(pc_id)
+        + lp_text(phone_id)
+        + lp(request_id)
+        + lp(challenge)
+        + lp_text(gesture)
         + lp_text(status),
     )

@@ -16,6 +16,7 @@ def test_tray_popup_state_and_signals() -> None:
     events: list[str] = []
     popup.lock_requested.connect(lambda: events.append("lock"))
     popup.edit_hotkey_requested.connect(lambda: events.append("hotkey"))
+    popup.edit_gesture_hotkey_requested.connect(lambda: events.append("gesture_hotkey"))
     popup.settings_requested.connect(lambda: events.append("settings"))
     popup.quit_requested.connect(lambda: events.append("quit"))
 
@@ -24,25 +25,29 @@ def test_tray_popup_state_and_signals() -> None:
         detail="192.168.1.23:53320",
         online=True,
         hotkey_display="Ctrl+M",
+        gesture_hotkey_display="Ctrl+Alt+N",
         can_lock=True,
         busy=False,
     )
     assert popup.target_label.text() == "Test Phone"
     assert popup.connection_label.text() == "● 在线"
-    assert popup.hotkey_label.text() == "快捷键：Ctrl+M"
+    assert popup.hotkey_label.text() == "锁屏：Ctrl+M"
+    assert popup.gesture_hotkey_label.text() == "下滑：Ctrl+Alt+N"
     assert popup.lock_button.isEnabled()
 
     popup.lock_button.click()
     popup.edit_button.click()
+    popup.edit_gesture_button.click()
     popup.settings_button.click()
     popup.quit_button.click()
-    assert events == ["lock", "hotkey", "settings", "quit"]
+    assert events == ["lock", "hotkey", "gesture_hotkey", "settings", "quit"]
 
     popup.update_state(
         target_name="Test Phone",
         detail="离线",
         online=False,
         hotkey_display="Ctrl+M",
+        gesture_hotkey_display="Ctrl+Alt+N",
         can_lock=False,
         busy=True,
     )
@@ -54,6 +59,7 @@ def test_tray_popup_state_and_signals() -> None:
         detail="还没有配对手机",
         online=False,
         hotkey_display="Ctrl+M",
+        gesture_hotkey_display="Ctrl+Alt+N",
         can_lock=False,
         busy=False,
     )

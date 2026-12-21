@@ -2,6 +2,7 @@ package io.github.phonelock.android
 
 import io.github.phonelock.android.core.Base64Codec
 import io.github.phonelock.android.core.Crypto
+import io.github.phonelock.android.core.GestureProtocol
 import io.github.phonelock.android.core.LockProtocol
 import io.github.phonelock.android.core.PairingProtocol
 import io.github.phonelock.android.core.PairingReply
@@ -22,6 +23,7 @@ class ProtocolVectorsTest {
     private val vectors: JSONObject = loadVectors()
     private val pair: JSONObject = vectors.getJSONObject("pair")
     private val lock: JSONObject = vectors.getJSONObject("lock")
+    private val gesture: JSONObject = vectors.getJSONObject("gesture")
 
     private fun b64(value: String): ByteArray = Base64.getDecoder().decode(value)
 
@@ -115,6 +117,44 @@ class ProtocolVectorsTest {
             assertEquals("lock_result", result.getString("type"))
             assertEquals(status, result.getString("status"))
             assertEquals(lock.getString("request_id_b64"), result.getString("request_id"))
+            assertEquals(expected, result.getString("tag"))
+        }
+    }
+
+    @Test
+    fun gestureTagsAndAllResultTagsMatchTheVector() {
+        val key = b64(gesture.getString("pair_key_b64"))
+        val pcId = gesture.getString("pc_id")
+        val phoneId = gesture.getString("phone_id")
+        val requestId = b64(gesture.getString("request_id_b64"))
+        val challenge = b64(gesture.getString("challenge_b64"))
+        val name = gesture.getString("gesture")
+
+        assertEquals(
+            gesture.getString("gesture_tag_b64"),
+            Base64Codec.encode(Crypto.gestureTag(key, pcId, phoneId, requestId, challenge, name)),
+        )
+        val resultTags = gesture.getJSONObject("result_tags_b64")
+        for (status in GestureProtocol.RESULT_STATUSES) {
+            val expected = resultTags.getString(status)
+            assertEquals(
+                expected,
+                Base64Codec.encode(
+                    Crypto.gestureResultTag(key, pcId, phoneId, requestId, challenge, name, status)
+                ),
+            )
+            val result = GestureProtocol.resultMessage(
+                key,
+                pcId,
+                phoneId,
+                requestId,
+                challenge,
+                name,
+                status,
+            )
+            assertEquals("gesture_result", result.getString("type"))
+            assertEquals(status, result.getString("status"))
+            assertEquals(name, result.getString("gesture"))
             assertEquals(expected, result.getString("tag"))
         }
     }

@@ -11,8 +11,9 @@ from .config import AppConfig, load_config
 from .constants import CONTROL_PORT, KIND_PC
 from .discovery import Peer, discover_once
 from .errors import ConfigError, DiscoveryError
+from .gesture import GestureOutcome, gesture_phone
 from .lock import LockOutcome, lock_phone
-from .messages import lock_message
+from .messages import gesture_message, lock_message
 from .pairing import DeviceIdentity
 from .trust import TrustedPeer, TrustStore
 from .wire import clip_utf8
@@ -48,6 +49,23 @@ def _report(peer: TrustedPeer, outcome: LockOutcome) -> int:
     success, message = lock_message(outcome)
     if success:
         print(f"已锁定「{peer.name}」。")
+        return _EXIT_OK
+    print(f"{peer.name}：{message}", file=sys.stderr)
+    if outcome.status == "offline":
+        return _EXIT_OFFLINE
+    return _EXIT_FAILED
+
+
+def _swipe_attempt(
+    identity: DeviceIdentity, peer: TrustedPeer, host: str, port: int
+) -> GestureOutcome:
+    return gesture_phone(host, port, identity.device_id, peer.device_id, peer.pair_key)
+
+
+def _report_gesture(peer: TrustedPeer, outcome: GestureOutcome) -> int:
+    success, message = gesture_message(outcome)
+    if success:
+        print(f"已切换到下一个短视频「{peer.name}」。")
         return _EXIT_OK
     print(f"{peer.name}：{message}", file=sys.stderr)
     if outcome.status == "offline":
@@ -126,6 +144,43 @@ def cmd_status() -> int:
     return _EXIT_OK
 
 
+def cmd_swipe() -> int:
+    try:
+        config, trust = _load_runtime()
+    except ConfigError as exc:
+        print(f"无法读取配置：{exc}", file=sys.stderr)
+        return _EXIT_CONFIG
+    peer = _target(config, trust)
+    if peer is None:
+        print("还没有当前目标手机。请先在电脑端应用里完成配对。", file=sys.stderr)
+        return _EXIT_CONFIG
+
+    identity = _identity(config)
+    first: GestureOutcome | None = None
+    attempted: set[tuple[str, int]] = set()
+    if peer.last_host and peer.last_port:
+        attempted.add((peer.last_host, int(peer.last_port)))
+        first = _swipe_attempt(identity, peer, peer.last_host, int(peer.last_port))
+        if first.status not in {"offline", "unknown_peer"}:
+            return _report_gesture(peer, first)
+
+    found: Peer | None = None
+    try:
+        peers = discover_once(identity, wait=2.6)
+        found = next((item for item in peers if item.kind == "phone" and item.device_id == peer.device_id), None)
+    except (DiscoveryError, OSError) as exc:
+        log.debug("discovery during CLI swipe failed: %s", exc)
+    if found is not None and (found.host, found.port) not in attempted:
+        second = _swipe_attempt(identity, peer, found.host, found.port)
+        if first is None or second.success or second.verified:
+            return _report_gesture(peer, second)
+        return _report_gesture(peer, first)
+    if first is not None:
+        return _report_gesture(peer, first)
+    print(f"{peer.name}：手机不在线，未能找到它的局域网地址。", file=sys.stderr)
+    return _EXIT_OFFLINE
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="phonelock",
@@ -137,6 +192,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"PhoneLock {__version__}")
     subcommands = parser.add_subparsers(dest="command")
     subcommands.add_parser("lock", help="立即锁定当前目标手机（可用于 KDE 手动绑定快捷键）")
+    subcommands.add_parser("swipe", help="让当前目标手机下滑一次（下一个短视频）")
     subcommands.add_parser("status", help="显示已配对手机、当前目标和在线情况")
     return parser
 
@@ -146,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "lock":
         return cmd_lock()
+    if args.command == "swipe":
+        return cmd_swipe()
     if args.command == "status":
         return cmd_status()
     from .app import run_gui

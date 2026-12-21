@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .gesture import GestureOutcome
 from .lock import LockOutcome
 
 LOCK_MESSAGES: dict[str, str] = {
@@ -42,6 +43,32 @@ def lock_message(outcome: LockOutcome) -> tuple[bool, str]:
     template = LOCK_MESSAGES.get(outcome.status)
     if template is None:
         return False, f"锁屏失败（{outcome.status}）。"
+    return False, template
+
+
+GESTURE_MESSAGES: dict[str, str] = {
+    "offline": "手机不在线。请确认手机与电脑在同一 Wi-Fi，且手机 App 的锁屏服务已开启。",
+    "unconfirmed": "下滑请求已发送，但未收到手机确认。请查看手机是否已切换。",
+    "unknown_peer": "手机不认识这台电脑，可能已经解除配对。请重新配对。",
+    "unsupported_gesture": "手机不支持这个手势，请确认两端都是最新版本。",
+    "accessibility_required": "手机没有开启“指纹兼容模式”的无障碍服务，无法执行下滑。请在手机 App 里开启。",
+    "gesture_failed": "手机系统没有执行下滑手势。请确认手机屏幕已点亮且处于短视频界面。",
+    "auth_failed": "配对校验失败，请在电脑和手机上重新配对。",
+    "malformed": "手机返回了无法识别的响应，无法确认下滑。",
+    "invalid_arguments": "内部参数无效，下滑请求没有发出。",
+    "no_phone": "还没有选择目标手机，请先完成配对。",
+    "rejected": "手机拒绝了下滑请求。",
+    "unknown": "下滑失败。",
+}
+
+
+def gesture_message(outcome: GestureOutcome) -> tuple[bool, str]:
+    """Return (is_success, message)."""
+    if outcome.success:
+        return True, "已切换到下一个短视频。"
+    template = GESTURE_MESSAGES.get(outcome.status)
+    if template is None:
+        return False, f"下滑失败（{outcome.status}）。"
     return False, template
 
 

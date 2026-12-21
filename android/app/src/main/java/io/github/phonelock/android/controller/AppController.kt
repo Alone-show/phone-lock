@@ -14,6 +14,7 @@ import io.github.phonelock.android.core.ProtocolValidation
 import io.github.phonelock.android.data.PairedPeer
 import io.github.phonelock.android.data.PairingStore
 import io.github.phonelock.android.net.NetworkRuntime
+import io.github.phonelock.android.service.AndroidGesturePerformer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +101,7 @@ class AppController(private val app: Application) {
             deviceState = AndroidDeviceLocker(app) {
                 prefs.getBoolean(KEY_FINGERPRINT_MODE, false)
             },
+            gestureState = AndroidGesturePerformer(),
             isAppVisible = { _appVisible.value },
             onPairingOutcome = { outcome -> handlePairingOutcome(outcome) },
             onIncomingPairingRejected = { reason -> handleIncomingRejected(reason) },
