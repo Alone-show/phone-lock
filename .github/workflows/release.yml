@@ -48,6 +48,9 @@ jobs:
           java-version: "17"
 
       - uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ""
 
       - name: Install Android SDK packages
         run: |
