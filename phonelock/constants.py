@@ -26,6 +26,8 @@ KIND_PHONE = "phone"
 APP_ID = "io.github.phonelock.PhoneLock"
 APP_NAME = "PhoneLock"
 APP_NAME_ZH = "快捷锁屏"
+AUTOSTART_DESKTOP_NAME = f"{APP_ID}.desktop"
+AUTOSTART_WINDOWS_VALUE = "PhoneLock"
 
 DEFAULT_HOTKEY = "CTRL+ALT+L"
 DEFAULT_SWIPE_HOTKEY = "CTRL+ALT+N"

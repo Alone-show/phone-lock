@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -45,3 +46,12 @@ def test_install_assets_writes_expected_paths(tmp_path, monkeypatch) -> None:
     assert "Exec=" in app_entry.read_text("utf-8")
     assert "--tray" in auto_entry.read_text("utf-8")
     assert icon.read_text("utf-8").lstrip().startswith("<svg")
+
+
+def test_windows_uninstaller_cleans_panel_created_autostart_entries() -> None:
+    script = (
+        Path(__file__).parents[1] / "packaging" / "windows" / "phonelock.iss"
+    ).read_text("utf-8")
+    assert "RegDeleteValue(HKEY_CURRENT_USER" in script
+    assert r"CurrentVersion\Run" in script
+    assert r"StartupApproved\Run" in script

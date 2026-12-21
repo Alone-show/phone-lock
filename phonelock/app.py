@@ -31,6 +31,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -50,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .autostart import AutostartStatus, detect_autostart, set_autostart
 from .config import AppConfig, load_config, save_config
 from .constants import (
     APP_ID,
@@ -62,7 +64,7 @@ from .constants import (
     PAIR_TIMEOUT,
 )
 from .discovery import DiscoveryService, Peer
-from .errors import ConfigError, DiscoveryError
+from .errors import AutostartError, ConfigError, DiscoveryError
 from .gesture import GestureOutcome, gesture_phone
 from .input_hotkey import (
     Hotkey,
@@ -1102,6 +1104,18 @@ def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
     return card, layout
 
 
+def autostart_status_text(status: AutostartStatus) -> str:
+    if status.state == "enabled":
+        return "已开启：登录后会自动在托盘中运行。"
+    if status.state == "disabled":
+        return status.detail or "未开启：登录后需要手动启动，快捷键才能使用。"
+    if status.state == "stale":
+        return status.detail or "自启动项指向其他位置，勾选后会改用当前程序。"
+    if status.state == "unavailable":
+        return status.detail or "当前系统不支持设置登录自启动。"
+    return status.detail or "无法检测登录自启动状态。"
+
+
 class DragHeader(QWidget):
     """Title area that lets a frameless popup move via the compositor or a fallback drag."""
 
@@ -1164,6 +1178,8 @@ class MainWindow(QMainWindow):
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
         self._gesture_hotkey_active = False
+        self._autostart_busy = False
+        self._autostart_status = AutostartStatus("error", "正在检测登录自启动状态…", False)
         self._suppress_deactivate_until = 0.0
         self._hotkey_hint_timer = QTimer(self)
         self._hotkey_hint_timer.setSingleShot(True)
@@ -1334,6 +1350,17 @@ class MainWindow(QMainWindow):
         hotkey_layout.addLayout(gesture_row)
         root.addWidget(hotkey_card)
 
+        autostart_card, autostart_layout = _card("开机启动")
+        self.autostart_checkbox = QCheckBox("登录时自动启动 PhoneLock")
+        self.autostart_checkbox.setEnabled(False)
+        self.autostart_checkbox.clicked.connect(self._toggle_autostart)
+        self.autostart_label = QLabel("正在检测登录自启动状态…")
+        self.autostart_label.setObjectName("mutedLabel")
+        self.autostart_label.setWordWrap(True)
+        autostart_layout.addWidget(self.autostart_checkbox)
+        autostart_layout.addWidget(self.autostart_label)
+        root.addWidget(autostart_card)
+
         self.result_label = QLabel("")
         self.result_label.setObjectName("mutedLabel")
         self.result_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -1416,6 +1443,8 @@ class MainWindow(QMainWindow):
             QListWidget#compactList::item { padding: 4px 6px; border-radius: 6px; color: #171C24; }
             QListWidget#compactList::item:selected { background: #DCE6FF; color: #0A1F44; }
             QListWidget#compactList::item:disabled { color: #8B95A7; }
+            QCheckBox { color: #171C24; font-size: 12px; spacing: 6px; }
+            QCheckBox:disabled { color: #9AA5B8; }
             """
         )
         self.setCentralWidget(outer)
@@ -1524,6 +1553,11 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowDeactivate and self.isVisible():
             QTimer.singleShot(0, self._hide_if_inactive)
         return super().event(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._autostart_busy:
+            self._refresh_autostart()
 
     def _hide_if_inactive(self) -> None:
         if time.monotonic() < self._suppress_deactivate_until:
@@ -1788,6 +1822,46 @@ class MainWindow(QMainWindow):
 
     def _on_warning(self, message: str) -> None:
         self.result_label.setText(message)
+
+    # -------------------------------------------------------------- autostart
+    def _refresh_autostart(self) -> None:
+        try:
+            status = detect_autostart()
+        except Exception as exc:
+            log.exception("autostart detection failed")
+            status = AutostartStatus("error", f"无法检测登录自启动状态：{exc}", False)
+        self._apply_autostart_status(status)
+
+    def _apply_autostart_status(self, status: AutostartStatus) -> None:
+        self._autostart_status = status
+        self.autostart_checkbox.blockSignals(True)
+        self.autostart_checkbox.setChecked(status.state == "enabled")
+        self.autostart_checkbox.setEnabled(status.editable and not self._autostart_busy)
+        self.autostart_checkbox.blockSignals(False)
+        self.autostart_label.setText(autostart_status_text(status))
+        self.autostart_label.setToolTip(status.detail)
+
+    def _toggle_autostart(self, checked: bool) -> None:
+        if self._autostart_busy:
+            return
+        self._autostart_busy = True
+        self.autostart_checkbox.setEnabled(False)
+        note = ""
+        try:
+            status = set_autostart(checked)
+        except AutostartError as exc:
+            log.warning("could not change autostart: %s", exc)
+            note = f"设置失败：{exc}"
+            try:
+                status = detect_autostart()
+            except Exception as detect_exc:
+                log.exception("autostart detection after failure failed")
+                status = AutostartStatus("error", f"无法检测登录自启动状态：{detect_exc}", False)
+        finally:
+            self._autostart_busy = False
+        self._apply_autostart_status(status)
+        if note:
+            self.autostart_label.setText(f"{note}\n{autostart_status_text(status)}")
 
     # ---------------------------------------------------------------- hotkey
     def start_hotkeys(self) -> None:
@@ -2179,6 +2253,7 @@ __all__ = [
     "PairDialog",
     "PhoneLockController",
     "PortalHotkey",
+    "autostart_status_text",
     "parse_manual_address",
     "popup_position",
     "run_gui",

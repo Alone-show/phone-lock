@@ -81,6 +81,11 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    // The in-app switch can create these values even when the installer's
+    // optional autostart task was not selected, so always remove our own
+    // entries before removing the program files.
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'PhoneLock');
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'PhoneLock');
     DataDir := ExpandConstant('{localappdata}\PhoneLock');
     if DirExists(DataDir) then
     begin

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from phonelock.constants import APP_ID
+from phonelock.constants import APP_ID, AUTOSTART_DESKTOP_NAME
 from phonelock.install_assets import desktop_entry
 
 
@@ -54,11 +54,11 @@ def build_deb(version: str, revision: str, output_dir: Path) -> Path:
         icon.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / "phonelock/assets/icon.svg", icon)
 
-        app_entry = staging / f"usr/share/applications/{APP_ID}.desktop"
+        app_entry = staging / f"usr/share/applications/{AUTOSTART_DESKTOP_NAME}"
         app_entry.parent.mkdir(parents=True, exist_ok=True)
         app_entry.write_text(desktop_entry("/usr/bin/phonelock"), encoding="utf-8")
 
-        auto_entry = staging / f"etc/xdg/autostart/{APP_ID}.desktop"
+        auto_entry = staging / f"etc/xdg/autostart/{AUTOSTART_DESKTOP_NAME}"
         auto_entry.parent.mkdir(parents=True, exist_ok=True)
         auto_entry.write_text(desktop_entry("/usr/bin/phonelock", autostart=True), encoding="utf-8")
 

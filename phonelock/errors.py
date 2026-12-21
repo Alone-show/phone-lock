@@ -29,3 +29,7 @@ class ConfigError(PhoneLockError):
 
 class DiscoveryError(PhoneLockError):
     """Discovery socket could not be started."""
+
+
+class AutostartError(PhoneLockError):
+    """The login autostart entry could not be read or changed."""

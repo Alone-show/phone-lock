@@ -7,7 +7,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .constants import APP_ID, APP_NAME, APP_NAME_ZH
+from .constants import APP_ID, APP_NAME, APP_NAME_ZH, AUTOSTART_DESKTOP_NAME
 
 
 def _exec_quote(value: str) -> str:
@@ -17,7 +17,15 @@ def _exec_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
-def desktop_entry(exec_path: str, *, autostart: bool = False) -> str:
+def desktop_entry(
+    exec_path: str,
+    *,
+    autostart: bool = False,
+    arguments: tuple[str, ...] = (),
+) -> str:
+    argv = [exec_path, *arguments]
+    if autostart and "--tray" not in argv:
+        argv.append("--tray")
     name = APP_NAME_ZH
     lines = [
         "[Desktop Entry]",
@@ -25,7 +33,7 @@ def desktop_entry(exec_path: str, *, autostart: bool = False) -> str:
         f"Name={name}",
         f"Name[en]={APP_NAME}",
         "Comment=用电脑快捷键锁定同一局域网内的手机",
-        f"Exec={_exec_quote(exec_path)}" + (" --tray" if autostart else ""),
+        "Exec=" + " ".join(_exec_quote(argument) for argument in argv),
         f"Icon={APP_ID}",
         "Terminal=false",
         "Categories=Utility;",
@@ -59,13 +67,16 @@ def install_assets(exec_path: str | None = None) -> list[Path]:
     shutil.copyfile(icon_src, icon_dst)
     os.chmod(icon_dst, 0o644)
 
-    app_entry = applications / f"{APP_ID}.desktop"
+    app_entry = applications / AUTOSTART_DESKTOP_NAME
     app_entry.write_text(desktop_entry(str(launcher)), encoding="utf-8")
     os.chmod(app_entry, 0o644)
 
-    auto_entry = autostart / f"{APP_ID}.desktop"
-    auto_entry.write_text(desktop_entry(str(launcher), autostart=True), encoding="utf-8")
-    os.chmod(auto_entry, 0o644)
+    auto_entry = autostart / AUTOSTART_DESKTOP_NAME
+    if not auto_entry.exists():
+        # The app manages this file after installation. Reinstalling from
+        # source must not silently undo a user's in-app autostart choice.
+        auto_entry.write_text(desktop_entry(str(launcher), autostart=True), encoding="utf-8")
+        os.chmod(auto_entry, 0o644)
     return [icon_dst, app_entry, auto_entry]
 
 
