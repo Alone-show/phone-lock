@@ -68,6 +68,7 @@ import io.github.phonelock.android.core.DiscoveredPeer
 import io.github.phonelock.android.core.Protocol
 import io.github.phonelock.android.data.PairedPeer
 import io.github.phonelock.android.net.localIpv4Addresses
+import io.github.phonelock.android.service.LockAccessibility
 import io.github.phonelock.android.service.LockForegroundService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -115,6 +116,14 @@ fun PhoneLockScreen(controller: AppController) {
     val nearby by controller.nearby.collectAsStateWithLifecycle()
     val running by controller.serviceRunning.collectAsStateWithLifecycle()
     val message by controller.message.collectAsStateWithLifecycle()
+    val fingerprintMode by controller.fingerprintMode.collectAsStateWithLifecycle()
+
+    val accessibility by produceState(initialValue = LockAccessibility.state(context)) {
+        while (true) {
+            value = LockAccessibility.state(context)
+            delay(2_000)
+        }
+    }
 
     val localIps by produceState(initialValue = emptyList<String>()) {
         while (true) {
@@ -200,6 +209,15 @@ fun PhoneLockScreen(controller: AppController) {
     val onBatteryFix: () -> Unit = {
         openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
+    val onAccessibilityFix: () -> Unit = {
+        openSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+    val onFingerprintToggle: (Boolean) -> Unit = { enable ->
+        controller.setFingerprintMode(enable)
+        if (enable && !accessibility.enabled) {
+            onAccessibilityFix()
+        }
+    }
 
     val computers = nearby.filter { it.kind == Protocol.KIND_PC }
     val onlinePcIds = computers.map { it.deviceId }.toSet()
@@ -225,6 +243,14 @@ fun PhoneLockScreen(controller: AppController) {
                     pairedCount = paired.size,
                     onlinePairedCount = onlinePairedCount,
                     onToggle = onToggleService,
+                )
+            }
+            item {
+                FingerprintCard(
+                    enabled = fingerprintMode,
+                    accessibility = accessibility,
+                    onToggle = onFingerprintToggle,
+                    onOpenSettings = onAccessibilityFix,
                 )
             }
             item {
@@ -365,6 +391,59 @@ private fun ServiceCard(
         )
         Text(
             text = "服务开启后，重启手机时会自动恢复；如果系统拦截，请在“自启动/后台管理”里允许本应用。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun FingerprintCard(
+    enabled: Boolean,
+    accessibility: LockAccessibility.State,
+    onToggle: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    SectionCard(
+        title = "指纹兼容模式",
+        subtitle = "可选：用无障碍锁屏动作模拟按电源键，远程锁屏后可能仍可用指纹解锁；不可用时自动回退到设备管理员。本服务不读取屏幕内容。",
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when {
+                        accessibility.enabled && accessibility.connected -> "无障碍服务已连接"
+                        accessibility.enabled -> "无障碍服务已开启，等待连接"
+                        else -> "无障碍服务未开启"
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = if (accessibility.connected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+                Text(
+                    text = when {
+                        !enabled -> "未启用：使用设备管理员锁屏"
+                        accessibility.connected -> "已启用：电脑锁屏请求优先走无障碍"
+                        else -> "已开启但无障碍服务未连接，仍使用设备管理员"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = enabled, onCheckedChange = onToggle)
+        }
+        OutlinedButton(
+            onClick = onOpenSettings,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Text(if (accessibility.enabled) "打开无障碍设置" else "去开启无障碍服务")
+        }
+        Text(
+            text = "如果无障碍开关是灰色的，请先在系统“应用信息”里允许“受限设置”。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

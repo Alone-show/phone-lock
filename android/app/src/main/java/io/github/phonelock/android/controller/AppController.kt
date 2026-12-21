@@ -47,6 +47,9 @@ class AppController(private val app: Application) {
     private val _computerOnline = MutableStateFlow(false)
     val computerOnline: StateFlow<Boolean> = _computerOnline.asStateFlow()
 
+    private val _fingerprintMode = MutableStateFlow(prefs.getBoolean(KEY_FINGERPRINT_MODE, false))
+    val fingerprintMode: StateFlow<Boolean> = _fingerprintMode.asStateFlow()
+
     private val _prompt = prompts.prompt
     val prompt: StateFlow<PairingPromptManager.Prompt?> = _prompt
 
@@ -78,6 +81,11 @@ class AppController(private val app: Application) {
         prefs.edit().putBoolean(KEY_SERVICE_ENABLED, enabled).commit()
     }
 
+    fun setFingerprintMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FINGERPRINT_MODE, enabled).commit()
+        _fingerprintMode.value = enabled
+    }
+
     /**
      * Called by the foreground service after it has posted its notification. Binds TCP 53320
      * and UDP 53319; throws only for a TCP failure. Returns a discovery warning, if any.
@@ -89,7 +97,9 @@ class AppController(private val app: Application) {
             identity = identity,
             promptManager = prompts,
             store = store,
-            deviceState = AndroidDeviceLocker(app),
+            deviceState = AndroidDeviceLocker(app) {
+                prefs.getBoolean(KEY_FINGERPRINT_MODE, false)
+            },
             isAppVisible = { _appVisible.value },
             onPairingOutcome = { outcome -> handlePairingOutcome(outcome) },
             onIncomingPairingRejected = { reason -> handleIncomingRejected(reason) },
@@ -259,6 +269,7 @@ class AppController(private val app: Application) {
     companion object {
         const val PREFS_NAME = "phonelock"
         const val KEY_SERVICE_ENABLED = "service_enabled"
+        const val KEY_FINGERPRINT_MODE = "fingerprint_mode"
         private const val KEY_DEVICE_ID = "device_id"
     }
 }
