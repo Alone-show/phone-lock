@@ -202,6 +202,8 @@ fun PhoneLockScreen(controller: AppController) {
     }
 
     val computers = nearby.filter { it.kind == Protocol.KIND_PC }
+    val onlinePcIds = computers.map { it.deviceId }.toSet()
+    val onlinePairedCount = paired.count { it.deviceId in onlinePcIds }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -220,6 +222,8 @@ fun PhoneLockScreen(controller: AppController) {
                 ServiceCard(
                     running = running,
                     localIps = localIps,
+                    pairedCount = paired.size,
+                    onlinePairedCount = onlinePairedCount,
                     onToggle = onToggleService,
                 )
             }
@@ -243,6 +247,7 @@ fun PhoneLockScreen(controller: AppController) {
             item {
                 PairedCard(
                     paired = paired,
+                    onlinePcs = computers,
                     onUnpair = { controller.unpair(it) },
                 )
             }
@@ -313,6 +318,8 @@ private fun SectionCard(
 private fun ServiceCard(
     running: Boolean,
     localIps: List<String>,
+    pairedCount: Int,
+    onlinePairedCount: Int,
     onToggle: (Boolean) -> Unit,
 ) {
     SectionCard(title = "锁屏服务") {
@@ -339,6 +346,25 @@ private fun ServiceCard(
         )
         Text(
             text = "监听端口：TCP 53320 · UDP 53319（组播 224.0.0.167）",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = when {
+                !running -> "已配对电脑：服务未开启，无法检测在线状态"
+                pairedCount == 0 -> "已配对电脑：无"
+                else -> "已配对电脑：$onlinePairedCount / $pairedCount 台在线"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (running && onlinePairedCount > 0) FontWeight.Medium else FontWeight.Normal,
+            color = if (running && onlinePairedCount > 0) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        Text(
+            text = "服务开启后，重启手机时会自动恢复；如果系统拦截，请在“自启动/后台管理”里允许本应用。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -395,6 +421,11 @@ private fun ChecklistCard(
             done = checklist.batteryUnrestricted,
             actionLabel = "去设置",
             onAction = onBatteryFix,
+        )
+        Text(
+            text = "vivo、OPPO、小米等机型可能还有独立的“自启动/后台高耗电”开关；如果重启后服务没有自动恢复，请在系统设置里允许“快捷锁屏”自启动。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -497,11 +528,12 @@ private fun NearbyCard(
 @Composable
 private fun PairedCard(
     paired: List<PairedPeer>,
+    onlinePcs: List<DiscoveredPeer>,
     onUnpair: (PairedPeer) -> Unit,
 ) {
     SectionCard(
         title = "已配对电脑",
-        subtitle = "同一台电脑重新配对会替换旧密钥；解除配对后，它不能再锁屏。",
+        subtitle = "“在线”表示最近几秒内收到过这台电脑的局域网广播。同一台电脑重新配对会替换旧密钥；解除配对后，它不能再锁屏。",
     ) {
         if (paired.isEmpty()) {
             Text(
@@ -514,6 +546,7 @@ private fun PairedCard(
                 if (index > 0) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                 }
+                val onlinePeer = onlinePcs.firstOrNull { it.deviceId == peer.deviceId }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -524,9 +557,18 @@ private fun PairedCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = peer.deviceId,
+                            text = if (onlinePeer != null) {
+                                "● 在线 · ${onlinePeer.host}"
+                            } else {
+                                "○ 离线"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (onlinePeer != null) FontWeight.Medium else FontWeight.Normal,
+                            color = if (onlinePeer != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

@@ -1,5 +1,6 @@
 package io.github.phonelock.android.service
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,6 +17,12 @@ import io.github.phonelock.android.PhoneLockApp
 import io.github.phonelock.android.R
 import io.github.phonelock.android.core.Protocol
 import io.github.phonelock.android.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * User-controlled foreground service (specialUse). It keeps the TCP/UDP sockets alive, holds a
@@ -26,7 +33,9 @@ class LockForegroundService : Service() {
     private val controller: io.github.phonelock.android.controller.AppController
         get() = (application as PhoneLockApp).controller
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var notificationJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -43,7 +52,7 @@ class LockForegroundService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildNotification(),
+                buildNotification(controller.computerOnline.value),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 } else {
@@ -66,10 +75,18 @@ class LockForegroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (notificationJob?.isActive != true) {
+            notificationJob = serviceScope.launch {
+                controller.computerOnline.collect { connected ->
+                    updateNotification(connected)
+                }
+            }
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         controller.stopRuntime()
         releaseMulticastLock()
         super.onDestroy()
@@ -90,7 +107,12 @@ class LockForegroundService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): android.app.Notification {
+    private fun updateNotification(connected: Boolean) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification(connected))
+    }
+
+    private fun buildNotification(connected: Boolean): Notification {
         val launch = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -103,7 +125,15 @@ class LockForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_lock)
             .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
+            .setContentText(
+                getString(
+                    if (connected) {
+                        R.string.notification_connected
+                    } else {
+                        R.string.notification_disconnected
+                    },
+                ),
+            )
             .setContentIntent(pendingIntent)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)

@@ -3,6 +3,7 @@ package io.github.phonelock.android.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.phonelock.android.controller.AppController
 
@@ -12,7 +13,12 @@ import io.github.phonelock.android.controller.AppController
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            intent.action != Intent.ACTION_USER_UNLOCKED
+        ) {
+            return
+        }
         try {
             val prefs = context.getSharedPreferences(AppController.PREFS_NAME, Context.MODE_PRIVATE)
             if (!prefs.getBoolean(AppController.KEY_SERVICE_ENABLED, false)) return
@@ -22,6 +28,7 @@ class BootReceiver : BroadcastReceiver() {
             )
         } catch (exc: Throwable) {
             // Boot-time foreground-service restrictions are outside our control.
+            Log.w("PhoneLock", "Could not restore lock service after ${intent.action}", exc)
         }
     }
 }

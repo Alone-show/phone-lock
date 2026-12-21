@@ -8,7 +8,7 @@ android {
     namespace = "io.github.phonelock.android"
     compileSdk = 36
 
-    val appVersionName = System.getenv("PHONELOCK_VERSION") ?: "1.0.0"
+    val appVersionName = System.getenv("PHONELOCK_VERSION") ?: "1.0.1"
     val appVersionCode = (System.getenv("PHONELOCK_VERSION_CODE") ?: "1").toInt()
     val releaseKeystorePath = System.getenv("PHONELOCK_KEYSTORE_FILE")
 

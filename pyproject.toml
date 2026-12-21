@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonelock"
-version = "1.0.0"
+version = "1.0.1"
 description = "Lock an Android phone from a Linux/KDE desktop over the local network"
 requires-python = ">=3.11"
 dependencies = [

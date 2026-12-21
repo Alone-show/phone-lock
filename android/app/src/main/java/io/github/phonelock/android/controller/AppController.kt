@@ -44,6 +44,9 @@ class AppController(private val app: Application) {
     private val _nearby = MutableStateFlow<List<DiscoveredPeer>>(emptyList())
     val nearby: StateFlow<List<DiscoveredPeer>> = _nearby.asStateFlow()
 
+    private val _computerOnline = MutableStateFlow(false)
+    val computerOnline: StateFlow<Boolean> = _computerOnline.asStateFlow()
+
     private val _prompt = prompts.prompt
     val prompt: StateFlow<PairingPromptManager.Prompt?> = _prompt
 
@@ -99,7 +102,10 @@ class AppController(private val app: Application) {
         }
         runtime = created
         peerCollection = scope.launch {
-            created.peers.collect { _nearby.value = it }
+            created.peers.collect {
+                _nearby.value = it
+                refreshComputerOnline()
+            }
         }
         _serviceRunning.value = true
         if (warning != null) postMessage(warning, isError = true)
@@ -115,6 +121,7 @@ class AppController(private val app: Application) {
         current?.stop()
         prompts.cancelPending()
         _nearby.value = emptyList()
+        refreshComputerOnline()
         _serviceRunning.value = false
     }
 
@@ -160,6 +167,7 @@ class AppController(private val app: Application) {
     fun unpair(peer: PairedPeer) {
         if (store.remove(peer.deviceId)) {
             _paired.value = store.all()
+            refreshComputerOnline()
             postMessage("已解除与“${peer.name}”的配对", isError = false)
         } else {
             postMessage("解除配对失败，请重试", isError = true)
@@ -181,6 +189,7 @@ class AppController(private val app: Application) {
                 )
                 if (store.upsert(peer)) {
                     _paired.value = store.all()
+                    refreshComputerOnline()
                     postMessage("已与“${outcome.peer.name}”配对", isError = false)
                 } else {
                     postMessage("配对校验成功，但保存配对信息失败，请重试", isError = true)
@@ -215,6 +224,15 @@ class AppController(private val app: Application) {
 
     private fun postMessage(text: String, isError: Boolean) {
         _message.value = UiMessage(messageIds.incrementAndGet(), text, isError)
+    }
+
+    private fun refreshComputerOnline() {
+        val onlineIds = _nearby.value
+            .asSequence()
+            .filter { it.kind == Protocol.KIND_PC }
+            .map { it.deviceId }
+            .toSet()
+        _computerOnline.value = _paired.value.any { it.deviceId in onlineIds }
     }
 
     private fun loadIdentity(): DeviceIdentity {
