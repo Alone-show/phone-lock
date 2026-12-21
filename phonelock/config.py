@@ -36,7 +36,7 @@ class AppConfig:
 
 
 def default_config() -> AppConfig:
-    name = clip_utf8(socket.gethostname() or "Linux Desktop")
+    name = clip_utf8(socket.gethostname() or "Desktop")
     return AppConfig(device_id=str(uuid.uuid4()), device_name=name)
 
 

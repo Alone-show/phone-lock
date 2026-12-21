@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 
 import pytest
@@ -20,7 +21,8 @@ def test_config_roundtrip_and_permissions(tmp_path) -> None:
     path = tmp_path / "cfg" / "config.json"
     config = load_config(path)
     assert path.exists()
-    assert mode_of(path) == 0o600
+    if os.name != "nt":
+        assert mode_of(path) == 0o600
     assert config.device_id
     saved = load_config(path)
     assert saved.device_id == config.device_id
@@ -55,7 +57,8 @@ def test_trust_store_persists_key_and_address(tmp_path) -> None:
     store = TrustStore(path)
     peer = store.upsert(_success())
     assert peer.pair_key == b"k" * 32
-    assert mode_of(path) == 0o600
+    if os.name != "nt":
+        assert mode_of(path) == 0o600
 
     reloaded = TrustStore(path)
     assert reloaded.get("phone-1").pair_key == b"k" * 32

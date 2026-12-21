@@ -1,6 +1,6 @@
 # PhoneLock（快捷锁屏）
 
-PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Linux/KDE，手机端运行在 Android。已配对电脑可以通过全局快捷键锁定手机，也可以在手机开启无障碍服务后让短视频切到下一个。两端不依赖账号、云服务或运行时 ADB。
+PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Windows 10/11 或 Linux/KDE，手机端运行在 Android。已配对电脑可以通过全局快捷键锁定手机，也可以在手机开启无障碍服务后让短视频切到下一个。两端不依赖账号、云服务或运行时 ADB。
 
 ## 特性
 
@@ -15,12 +15,12 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Linux/KDE
 
 | 模块 | 技术选型 |
 | --- | --- |
-| 电脑端 | Python 3.11+、PySide6（Qt 6）、`cryptography`、Linux evdev 原始输入监听、可选 KDE Global Shortcuts portal（AGPL-3.0，不随 deb 捆绑） |
+| 电脑端 | Python 3.11+、PySide6（Qt 6）、`cryptography`；Windows 使用 Win32 `RegisterHotKey` 与 IP Helper API；Linux 使用 evdev 原始输入监听、可选 KDE Global Shortcuts portal（AGPL-3.0，不随 deb 捆绑） |
 | 手机端 | Kotlin、Jetpack Compose、Android 8.0+（minSdk 26 / targetSdk 36）、前台服务、设备管理员、无障碍服务 |
 | 通信 | UDP 53319 发现、TCP 53320 控制；4 字节大端长度前缀 + UTF-8 JSON |
 | 密码学 | P-256 ECDH、HKDF-SHA256、HMAC-SHA256；Python 与 Kotlin 共用 `protocol/test-vectors.json` |
-| 电脑端打包 | Debian 包（使用系统 Python/PySide6/cryptography）或源码安装脚本（独立 venv） |
-| 构建发布 | GitHub Actions、pytest、Gradle、Android release 签名、deb 构建 |
+| 电脑端打包 | Windows：PyInstaller + Inno Setup 安装器/便携包；Linux：Debian 包（使用系统 Python/PySide6/cryptography）或源码安装脚本（独立 venv） |
+| 构建发布 | GitHub Actions（Linux/Windows 测试与发布）、pytest、Gradle、Android release 签名、deb 与 Windows 安装包构建 |
 
 ## 架构
 
@@ -28,10 +28,10 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Linux/KDE
 
 ```text
 ┌──────────────────────────────────────┐          UDP 53319 发现          ┌──────────────────────────────────────┐
-│ 电脑端（Linux / KDE，PySide6）        │ ───────────────────────────────▶ │ 手机端（Android，Kotlin / Compose）   │
+│ 电脑端（Windows 或 Linux/KDE，PySide6） │ ───────────────────────────────▶ │ 手机端（Android，Kotlin / Compose）   │
 │                                      │                                  │                                      │
 │ 托盘 / 面板 / 对话框                  │          TCP 53320 控制          │ 前台服务（specialUse）               │
-│ 全局快捷键（evdev / KDE portal）      │ ◀──────────────────────────────▶ │ 发现 / 配对 / 锁屏 / 下滑处理         │
+│ 全局快捷键（Win32 / evdev / KDE portal）│ ◀──────────────────────────────▶ │ 发现 / 配对 / 锁屏 / 下滑处理         │
 │ 发现、配对、锁屏、下滑控制器           │                                  │ 设备管理员 / 无障碍服务               │
 │ 配置与信任记录                        │                                  │ 本地配对记录、在线状态、通知           │
 └──────────────────────────────────────┘                                  └──────────────────────────────────────┘
@@ -41,8 +41,8 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Linux/KDE
 
 - **界面层**：PySide6 托盘应用。左键弹出托盘面板，右键打开托盘菜单；面板负责配对、目标手机切换和快捷键修改。
 - **业务层**：`PhoneLockController` 管理发现、配对、锁屏和下滑请求；网络请求在后台线程执行，不阻塞 Qt 主线程。
-- **输入层**：优先通过 evdev 读取 `/dev/input/event*`，在内存中匹配配置的快捷键；无法读取键盘时，锁屏快捷键可回退到可选的 KDE Global Shortcuts portal。
-- **存储层**：`config.json` 保存电脑 ID、当前目标手机和快捷键；`trust.json` 保存已配对手机和配对密钥，文件权限 `0600`。
+- **输入层**：Windows 使用 Win32 `RegisterHotKey` 在系统级注册锁屏与下滑快捷键（独立消息线程，不安装键盘钩子）；Linux 优先通过 evdev 读取 `/dev/input/event*`，在内存中匹配配置的快捷键，无法读取键盘时锁屏快捷键可回退到可选的 KDE Global Shortcuts portal。
+- **存储层**：`config.json` 保存电脑 ID、当前目标手机和快捷键；`trust.json` 保存已配对手机和配对密钥。Linux 放在 XDG 配置目录并使用 `0600`；Windows 放在 `%LOCALAPPDATA%\\PhoneLock` 并依赖每用户目录的 NTFS 权限。单实例在 Linux 使用本地套接字、在 Windows 使用命名管道。
 
 ### 手机端
 
@@ -76,11 +76,24 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Linux/KDE
 
 ## 快速开始
 
-1. 从 [GitHub Releases](https://github.com/Alone-show/phone-lock/releases) 下载对应版本的 `phonelock_<版本>-1_all.deb` 和 `phonelock-<版本>.apk`（下面以 1.0.4 为例）。
-2. 电脑安装 deb：
+从 [GitHub Releases](https://github.com/Alone-show/phone-lock/releases) 下载对应版本的电脑端安装包和 `phonelock-<版本>.apk`（下面以 1.0.5 为例）。
+
+### Windows
+
+1. **普通用户请直接下载 `PhoneLock-Setup-<版本>-x64.exe` 运行安装器**（支持 Windows 10 22H2 / Windows 11 x64，普通用户即可，不需要管理员权限或单独安装 Python）。安装向导提供简体中文和 English，默认勾选“登录 Windows 时自动启动 PhoneLock”，桌面快捷方式可选，并附带“使用说明”。`PhoneLock-<版本>-windows-x64.zip` 仅作为免安装/便携版供高级用户使用，解压后运行 `PhoneLock.exe`。
+2. 安装完成后会自动启动 PhoneLock。Windows 安全中心若询问网络访问，请只勾选“专用网络”并允许；否则自动发现可能不可用，但仍可手动输入手机 IP。开始菜单中提供 PhoneLock、“使用说明”和“卸载 PhoneLock”入口。
+3. 首次启动显示配对面板；已配对后默认只显示托盘图标（Windows 11 默认折叠新图标，可在任务栏设置中固定）。左键托盘图标打开面板，右键打开菜单。
+4. 手机端按下面的“手机端”步骤安装 APK 并开启服务。电脑和手机连接同一局域网，在“附近的手机”中选择手机配对；必要时用“手动 IP…”输入手机显示的地址。两端核对并确认相同的 6 位码。
+5. 配对后使用面板按钮、托盘菜单或全局快捷键：默认锁屏 `Ctrl+Alt+L`、下滑 `Ctrl+Alt+N`。改键时在面板中点击“修改”，按下新的组合键后保存。
+
+详细说明与故障排查见 [Windows 使用说明](docs/windows.md)。
+
+### Linux / KDE
+
+1. 下载 `phonelock_<版本>-1_all.deb`，安装：
 
    ```bash
-   sudo apt install ./phonelock_1.0.4-1_all.deb
+   sudo apt install ./phonelock_1.0.5-1_all.deb
    ```
 
    也可以源码安装（Python 3.11+，不需要 sudo）：
@@ -89,42 +102,57 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Linux/KDE
    ./install.sh
    ```
 
-3. 手机安装 release APK（已装 debug 版需先卸载，签名不同会清除配对）：
+2. 启动 `phonelock`，手机打开“快捷锁屏”，按 App 内检查清单完成通知、设备管理员、安全锁屏和后台权限设置，并开启锁屏服务。
+3. 两端连接同一局域网（通常同一 Wi-Fi），在电脑“附近的手机”里选中手机配对；必要时手动输入手机显示的 IP。两端核对并确认相同的 6 位码。
+4. 配对后可用托盘面板/托盘菜单或快捷键操作。默认快捷键：锁屏 `Ctrl+Alt+L`，下滑 `Ctrl+Alt+N`，可在面板修改。
 
-   ```bash
-   adb -s <手机序列号> install -r phonelock-1.0.4.apk
-   ```
+### 手机端（Windows 与 Linux 通用）
 
-4. 电脑启动 `phonelock`，手机打开“快捷锁屏”，按 App 内检查清单完成通知、设备管理员、安全锁屏和后台权限设置，并开启锁屏服务。
-5. 两端连接同一局域网（通常同一 Wi-Fi），在电脑“附近的手机”里选中手机配对；必要时手动输入手机显示的 IP。两端核对并确认相同的 6 位码。
-6. 配对后可用托盘面板/托盘菜单或快捷键操作。默认快捷键：锁屏 `Ctrl+Alt+L`，下滑 `Ctrl+Alt+N`，可在面板修改。
+已装 debug 版需先卸载，签名不同会清除配对：
+
+```bash
+adb -s <手机序列号> install -r phonelock-1.0.5.apk
+```
+
+手机端界面与协议在 Windows/Linux 电脑间完全一致。
 
 ## 使用与配置
 
 - **锁屏**：默认使用设备管理员 `lockNow()`，下一次解锁需要 PIN/图案/密码。手机 App 的“兼容”开启无障碍服务后，远程锁屏改用 `GLOBAL_ACTION_LOCK_SCREEN`，允许指纹解锁；服务不可用时自动回退到设备管理员。
-- **下滑**：需要手机开启“兼容”的无障碍服务，并停留在短视频界面。默认是手指上滑，切到下一个视频；需要电脑端使用系统键盘监听。
+- **下滑**：需要手机开启“兼容”的无障碍服务，并停留在短视频界面。默认是手指上滑，切到下一个视频。Windows 上锁屏与下滑都通过系统全局快捷键注册；Linux 上下滑依赖 evdev 系统键盘监听。
+- **Windows 快捷键限制**：使用 Win32 `RegisterHotKey`，不区分左右 Ctrl/Alt/Shift/Win，且注册的快捷键会被系统消费（前台应用收不到该按键）。`Win+L`、`Ctrl+Alt+Del` 等系统保留组合会被拒绝；快捷键被其他程序占用时可在面板中更换或重试。快捷键在已登录会话中有效，锁屏界面不响应。
+- **安装与升级**：安装器按当前 Windows 用户安装，不显示安装范围选择也不触发 UAC；同版本或新版本安装器可直接覆盖升级并保留配置/配对数据。未配置代码签名证书时，SmartScreen 可能显示“Windows 已保护你的电脑”，点击“更多信息 → 仍要运行”即可继续；项目支持通过签名证书消除该提示（见 `docs/windows.md`）。
+- **Windows 数据目录**：配置、配对密钥和日志保存在 `%LOCALAPPDATA%\PhoneLock`（不随漫游配置同步），默认继承该目录仅当前用户可访问的 NTFS 权限。卸载程序默认保留配对数据，卸载时会询问是否一并删除。
 - **在线状态**：手机 App 显示已配对电脑在线数量；常驻通知只显示“已连接电脑/未连接电脑”。电脑端应用需要保持运行。
-- **命令行**：`phonelock lock`、`phonelock swipe`、`phonelock status` 可用于测试或手动绑定。
+- **命令行**：`phonelock lock`、`phonelock swipe`、`phonelock status` 可用于测试或手动绑定；Windows 打包版对应 `phonelock-cli.exe lock/swipe/status`。
 
 ## 项目结构
 
 ```text
 phone-lock/
-  install.sh                电脑端源码安装脚本
-  phonelock/                电脑端 Python 包（Qt 界面、发现、配对、锁屏、下滑）
+  install.sh                电脑端源码安装脚本（Linux）
+  phonelock/                电脑端 Python 包（Qt 界面、发现、配对、锁屏、下滑、Win32 快捷键）
   android/                  安卓端源码（Kotlin + Jetpack Compose）
   protocol/                 协议说明与跨语言密码学测试向量
   tests/                    电脑端 pytest 测试
-  packaging/                Debian 打包元数据
-  scripts/                  deb、APK 和发布构建脚本
-  .github/workflows/        标签触发的 Release 流程
+  packaging/                Debian 元数据与 Windows 打包配置（PyInstaller / Inno Setup）
+  scripts/                  deb、APK、Windows 安装包和发布构建脚本
+  docs/windows.md           Windows 使用、限制与故障排查
+  .github/workflows/        标签触发的 Release 流程与 Windows CI
 ```
 
 ## 开发与测试
 
 ```bash
-# 电脑端
+# 电脑端（Linux）
 .venv/bin/pytest -q
+
+# 电脑端（Windows PowerShell）
+python -m pip install -e ".[dev,windows-build]"
+python -m pytest -q
+
+# 构建 Windows 安装包与便携包（需要 Inno Setup 6）
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows.ps1
 
 # 安卓端
 cd android
@@ -135,19 +163,23 @@ cd android
 
 ## 发布
 
-推送 `v*` 标签后，GitHub Actions 自动运行测试、构建 deb 和签名 release APK，并创建 Release。Release 资产包括：
+推送 `v*` 标签后，GitHub Actions 自动运行 Linux 与 Windows 测试，构建 deb、签名 release APK、Windows 安装器和便携包，并创建 Release。Release 资产包括：
 
 - `phonelock_<版本>-1_all.deb`
 - `phonelock-<版本>.apk`
+- `PhoneLock-Setup-<版本>-x64.exe`
+- `PhoneLock-<版本>-windows-x64.zip`
 - `SHA256SUMS`
 
-Android release 签名由仓库 Secrets 提供，密钥不提交到仓库。
+Android release 签名由仓库 Secrets 提供，密钥不提交到仓库。Windows 产物在未配置 `WINDOWS_SIGN_PFX_BASE64` / `WINDOWS_SIGN_PFX_PASSWORD` 时保持未签名，可能触发 Microsoft Defender SmartScreen 提示；配置对应 Secrets 后 CI 会用 `signtool` 签名并校验两个 exe 和安装器。每次推送到任意分支和 Pull Request 会运行 Windows CI 测试（见 `.github/workflows/windows-ci.yml`）。
 
 ## 范围与限制
 
 - 只支持锁定手机和一次下滑手势；不支持解锁、投屏、文件传输或远程控制其他功能。
-- 电脑端面向已登录的 KDE Wayland 会话；登录界面和已锁屏的电脑不响应快捷键。
+- 电脑端 Windows 版支持 Windows 10 22H2 / Windows 11 x64 的已登录会话；不支持 Windows ARM64（首版）、UAC 提示界面及已锁屏界面。Linux 版面向已登录的 KDE Wayland 会话。
+- Windows 首次监听局域网端口时 Windows 安全中心可能弹出防火墙提示，请仅允许专用网络；若此前拒绝，可在“允许应用通过 Windows 防火墙”中放行，或在提示里改用“手动 IP…”。应用不会自动修改防火墙规则。
 - 手机需要 Android 8.0 及以上，并设置安全锁屏。
 - 发现使用 UDP 组播/广播；路由器禁止组播或开启客户端隔离时需手动输入 IP。
 - 手机开机后只恢复后台服务，不自动打开 App；vivo/OPPO/小米等机型可能还需要允许自启动/后台高耗电。
-- 下滑快捷键依赖电脑端系统键盘监听；KDE portal 仅作为锁屏快捷键的可选回退。
+- Windows 快捷键使用 `RegisterHotKey`，Win+L / Ctrl+Alt+Del 等系统组合被保留，左右 Shift 不区分，注册的快捷键会被系统消费；详见 [Windows 使用说明](docs/windows.md)。
+- Linux 下滑快捷键依赖电脑端系统键盘监听；KDE portal 仅作为锁屏快捷键的可选回退。

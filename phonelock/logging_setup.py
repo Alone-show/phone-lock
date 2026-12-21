@@ -29,8 +29,9 @@ def setup_logging(verbose: bool = False) -> None:
     root.addHandler(stream)
 
     try:
-        ensure_private_dir(state_dir())
         target = log_file()
+        ensure_private_dir(state_dir())
+        ensure_private_dir(target.parent)
         handler = RotatingFileHandler(target, maxBytes=1_048_576, backupCount=3, encoding="utf-8")
         handler.setFormatter(formatter)
         root.addHandler(handler)

@@ -29,8 +29,63 @@ jobs:
           .venv-ci/bin/pip install -e ".[dev]"
           .venv-ci/bin/pytest -q
 
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,windows-build]"
+      - name: Run Python tests on Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+      - name: Ensure Inno Setup is available
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build Windows package and installer
+        shell: pwsh
+        env:
+          PHONELOCK_SKIP_INSTALL: "1"
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          $signPfx = Join-Path $env:RUNNER_TEMP "phonelock-sign.pfx"
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_BASE64)) {
+            [IO.File]::WriteAllBytes($signPfx, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
+            $env:PHONELOCK_SIGN_PFX = $signPfx
+            $env:PHONELOCK_SIGN_PFX_PASSWORD = $env:WINDOWS_SIGN_PFX_PASSWORD
+            Write-Host "Code-signing certificate provided; signed artifacts will be verified."
+          } else {
+            Write-Host "Windows code-signing secrets are not configured; building unsigned artifacts."
+          }
+          try {
+            $version = "${{ github.ref_name }}".TrimStart("v")
+            ./scripts/build_windows.ps1 -Version $version -SkipTests
+          } finally {
+            if (Test-Path -LiteralPath $signPfx) { Remove-Item -LiteralPath $signPfx -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: phonelock-windows
+          path: |
+            dist/PhoneLock-Setup-*.exe
+            dist/PhoneLock-*-windows-x64.zip
+
   release:
-    needs: test
+    needs: [test, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,6 +133,18 @@ jobs:
           PHONELOCK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: bash scripts/build_release.sh
 
+      - name: Download Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: phonelock-windows
+          path: dist-windows
+
+      - name: Assemble release assets
+        run: |
+          cp dist-windows/*.exe dist-windows/*.zip dist/
+          (cd dist && sha256sum *.deb *.apk *.exe *.zip > SHA256SUMS)
+          cat dist/SHA256SUMS
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -85,6 +152,8 @@ jobs:
           path: |
             dist/*.deb
             dist/*.apk
+            dist/*.exe
+            dist/*.zip
             dist/SHA256SUMS
 
       - name: Publish GitHub Release
@@ -92,9 +161,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          ASSETS="dist/*.deb dist/*.apk dist/*.exe dist/*.zip dist/SHA256SUMS"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.deb dist/*.apk dist/SHA256SUMS --clobber
+            gh release upload "$TAG" $ASSETS --clobber
           else
-            gh release create "$TAG" dist/*.deb dist/*.apk dist/SHA256SUMS \
+            gh release create "$TAG" $ASSETS \
               --title "PhoneLock $TAG" --generate-notes
           fi

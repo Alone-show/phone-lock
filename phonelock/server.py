@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from .constants import CONTROL_PORT, PAIR_TIMEOUT
 from .pairing import ConfirmFn, DeviceIdentity, PairOutcome, PairSuccess, pair_respond
+from .platform_support import is_windows
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,10 @@ class PairingServer:
 
     def start(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if not is_windows():
+            # On Windows SO_REUSEADDR allows another socket to hijack or share
+            # the port; the default exclusive bind is what we want for pairing.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((self._host, self._requested_port))
             sock.listen(8)

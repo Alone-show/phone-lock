@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+
+import pytest
+
 from phonelock.app import parse_manual_address
 from phonelock.install_assets import desktop_entry, install_assets
 
@@ -26,6 +30,7 @@ def test_desktop_entry_has_stable_identity_and_autostart() -> None:
     assert "OnlyShowIn=KDE;" in auto
 
 
+@pytest.mark.skipif(os.name == "nt", reason="XDG desktop install is Linux-only")
 def test_install_assets_writes_expected_paths(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     launcher = tmp_path / ".local" / "bin" / "phonelock"

@@ -18,7 +18,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QCursor,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -72,10 +80,12 @@ from .pairing import (
     PairSuccess,
     pair_initiate,
 )
-from .paths import runtime_dir
+from .paths import config_dir, instance_name, runtime_dir
+from .platform_support import is_windows
 from .server import PairingServer
 from .storage import ensure_private_dir
 from .trust import TrustedPeer, TrustStore
+from .windows_hotkey import WindowsHotkeyManager
 from .wire import clip_utf8
 
 log = logging.getLogger(__name__)
@@ -124,12 +134,16 @@ def _fallback_command() -> str:
     found = shutil.which("phonelock")
     if found:
         return found
+    if is_windows():
+        return str(Path(sys.executable).with_name("phonelock-cli.exe"))
     candidate = Path.home() / ".local" / "bin" / "phonelock"
     return str(candidate)
 
 
 def open_shortcut_settings() -> bool:
     """Open KDE's shortcut settings without blocking the UI."""
+    if is_windows():
+        return False
     for program in ("systemsettings", "kcmshell6", "kcmshell5"):
         if shutil.which(program) is None:
             continue
@@ -145,6 +159,30 @@ def open_shortcut_settings() -> bool:
         except OSError:
             continue
     return False
+
+
+def popup_position(available, tray_geometry, width: int, height: int, margin: int = 10) -> tuple[int, int]:
+    """Place the tray popup inside the available area of its screen.
+
+    ``available`` and ``tray_geometry`` are QRect-like values with
+    left/top/right/bottom/center/isValid members. Pure helper so multi-monitor
+    and taskbar placement can be covered by unit tests.
+    """
+
+    max_x = max(available.left(), available.right() - width + 1)
+    max_y = max(available.top(), available.bottom() - height + 1)
+    x = max(available.left(), available.right() - width + 1 - margin)
+    y = max(available.top(), available.bottom() - height + 1 - margin)
+    if tray_geometry is not None and tray_geometry.isValid():
+        x = tray_geometry.center().x() - width // 2
+        above = tray_geometry.center().y() >= available.center().y()
+        if above:
+            y = tray_geometry.top() - height - margin
+        else:
+            y = tray_geometry.bottom() + 1 + margin
+    x = min(max(int(x), available.left()), max_x)
+    y = min(max(int(y), available.top()), max_y)
+    return x, y
 
 
 @dataclass(frozen=True)
@@ -924,6 +962,14 @@ class HotkeyDialog(QDialog):
         buttons.addWidget(self.save_button)
         layout.addLayout(buttons)
 
+        if is_windows():
+            # Windows uses the Qt key-sequence editor as the primary recorder;
+            # RegisterHotKey cannot distinguish left and right Shift anyway.
+            self._use_fallback(
+                current_display,
+                "请点一下输入框后按下新的组合键。Ctrl/Alt/Shift 的左右键在 Windows 上不做区分。",
+            )
+            return
         ok, _reason = self._recorder.start()
         self._use_recorder = ok
         if ok:
@@ -945,10 +991,16 @@ class HotkeyDialog(QDialog):
     def _use_fallback(self, current_display: str, note: str) -> None:
         self._use_recorder = False
         self._captured = None
-        self.hint.setText(
-            f"当前快捷键：{current_display}。请在输入框里按下新的组合键，"
-            "需要包含 Ctrl、Alt 或 Meta（例如 Ctrl+Alt+L）。"
-        )
+        if is_windows():
+            self.hint.setText(
+                f"当前快捷键：{current_display}。请在输入框里按下新的组合键，"
+                "需要包含 Ctrl、Alt、Shift 或 Win 之一（例如 Ctrl+Alt+L）。"
+            )
+        else:
+            self.hint.setText(
+                f"当前快捷键：{current_display}。请在输入框里按下新的组合键，"
+                "需要包含 Ctrl、Alt 或 Meta（例如 Ctrl+Alt+L）。"
+            )
         self.capture_label.hide()
         self.record_button.hide()
         self.edit.setKeySequence(QKeySequence(current_display))
@@ -1103,6 +1155,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.controller = controller
         self.portal = portal
+        self.windows_hotkeys = WindowsHotkeyManager(self) if is_windows() else None
         self._snapshot: UiSnapshot | None = None
         self._signatures: dict[str, object] = {}
         self._pair_dialog: PairDialog | None = None
@@ -1111,6 +1164,7 @@ class MainWindow(QMainWindow):
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
         self._gesture_hotkey_active = False
+        self._suppress_deactivate_until = 0.0
         self._hotkey_hint_timer = QTimer(self)
         self._hotkey_hint_timer.setSingleShot(True)
         self._hotkey_hint_timer.setInterval(HOTKEY_HINT_DELAY_MS)
@@ -1430,10 +1484,15 @@ class MainWindow(QMainWindow):
         self.controller.gestureFinished.connect(self._on_gesture_finished)
         self.controller.warning.connect(self._on_warning)
         self.controller.stateChanged.connect(self._refresh)
-        self.portal.statusChanged.connect(self._on_hotkey_status)
-        self.portal.activated.connect(self.controller.lock_active)
-        self.input_hotkey.activated.connect(self.controller.lock_active)
-        self.gesture_hotkey.activated.connect(self.controller.gesture_active)
+        if self.windows_hotkeys is not None:
+            self.windows_hotkeys.lockActivated.connect(self.controller.lock_active)
+            self.windows_hotkeys.swipeActivated.connect(self.controller.gesture_active)
+            self.windows_hotkeys.statusChanged.connect(self._on_windows_hotkey_status)
+        else:
+            self.portal.statusChanged.connect(self._on_hotkey_status)
+            self.portal.activated.connect(self.controller.lock_active)
+            self.input_hotkey.activated.connect(self.controller.lock_active)
+            self.gesture_hotkey.activated.connect(self.controller.gesture_active)
 
     # -------------------------------------------------------------- utilities
     def show_window(self) -> None:
@@ -1445,20 +1504,20 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _position_popup(self) -> None:
-        screen = QApplication.primaryScreen()
-        if screen is None:
+        primary = QApplication.primaryScreen()
+        if primary is None:
             return
-        available = screen.availableGeometry()
-        margin = 10
-        x = available.x() + available.width() - self.width() - margin
-        y = available.y() + available.height() - self.height() - margin
-        if self.tray is not None:
-            tray_geometry = self.tray.geometry()
-            if tray_geometry.isValid():
-                x = tray_geometry.center().x() - self.width() // 2
-                y = tray_geometry.top() - self.height() - margin
-                x = min(max(x, available.left()), available.right() - self.width())
-                y = max(y, available.top())
+        screen = primary
+        tray_geometry = self.tray.geometry() if self.tray is not None else None
+        if tray_geometry is not None and tray_geometry.isValid():
+            target = QGuiApplication.screenAt(tray_geometry.center())
+            if target is not None:
+                screen = target
+        else:
+            target = QGuiApplication.screenAt(QCursor.pos())
+            if target is not None:
+                screen = target
+        x, y = popup_position(screen.availableGeometry(), tray_geometry, self.width(), self.height())
         self.move(x, y)
 
     def event(self, event) -> bool:
@@ -1467,6 +1526,9 @@ class MainWindow(QMainWindow):
         return super().event(event)
 
     def _hide_if_inactive(self) -> None:
+        if time.monotonic() < self._suppress_deactivate_until:
+            QTimer.singleShot(120, self._hide_if_inactive)
+            return
         if (
             self.isVisible()
             and QApplication.activeModalWidget() is None
@@ -1476,6 +1538,9 @@ class MainWindow(QMainWindow):
 
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            # Clicking the tray icon first deactivates the popup. Suppress the
+            # hide-for-inactive check briefly so the click opens it reliably.
+            self._suppress_deactivate_until = time.monotonic() + 0.45
             self.show_window()
 
     def _selected_id(self, widget: QListWidget) -> str | None:
@@ -1726,7 +1791,10 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- hotkey
     def start_hotkeys(self) -> None:
-        """Prefer direct evdev detection; fall back to KDE's portal."""
+        """Start Windows registered hotkeys, or evdev/portal on Linux."""
+        if self.windows_hotkeys is not None:
+            self._start_windows_hotkeys()
+            return
         lock_ok = self._try_start_input_hotkey()
         self._try_start_gesture_hotkey()
         if lock_ok:
@@ -1735,6 +1803,54 @@ class MainWindow(QMainWindow):
         self.retry_hotkey_button.setVisible(True)
         self.shortcut_settings_button.setVisible(True)
         self.portal.start(self.controller.config.hotkey_preferred)
+
+    def _start_windows_hotkeys(self) -> None:
+        manager = self.windows_hotkeys
+        if manager is None:
+            return
+        self.shortcut_settings_button.setVisible(False)
+        self.edit_hotkey_button.setVisible(True)
+        self.edit_gesture_hotkey_button.setVisible(True)
+        self.retry_hotkey_button.setVisible(True)
+        self.retry_hotkey_button.setEnabled(True)
+        self._hotkey_hint_timer.stop()
+        self.hotkey_label.setText("锁屏：正在注册…")
+        self.hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
+        self.gesture_hotkey_label.setText("下滑：正在注册…")
+        self.gesture_hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
+        manager.start(
+            self.controller.config.hotkey_preferred,
+            self.controller.config.swipe_hotkey_preferred,
+        )
+
+    def _on_windows_hotkey_status(self, binding: str, state: str, detail: str) -> None:
+        is_lock = binding == "lock"
+        label = self.hotkey_label if is_lock else self.gesture_hotkey_label
+        prefix = "锁屏" if is_lock else "下滑"
+        if state == "starting":
+            label.setText(f"{prefix}：正在注册…")
+            label.setToolTip("正在向 Windows 注册全局快捷键。")
+            return
+        if state == "registered":
+            display = detail or prefix
+            if is_lock:
+                self._hotkey_display = display
+                self._last_hotkey_state = "input"
+            else:
+                self._gesture_hotkey_display = display
+            label.setText(f"{prefix}：{display}")
+            label.setToolTip("Windows 全局快捷键，可在“修改”中更改")
+            if is_lock:
+                self.retry_hotkey_button.setEnabled(True)
+            return
+        if state == "conflict":
+            label.setText(f"{prefix}：快捷键被占用")
+            label.setToolTip(f"{prefix}快捷键被其他程序占用。可点“修改”换一个组合，或关闭占用它的程序后点“重试”。")
+        else:
+            label.setText(f"{prefix}：不可用")
+            label.setToolTip(f"{prefix}快捷键注册失败：{detail}")
+        if is_lock:
+            self.retry_hotkey_button.setEnabled(True)
 
     def _try_start_input_hotkey(self) -> bool:
         if not self.controller.config.input_hotkey_enabled:
@@ -1825,6 +1941,8 @@ class MainWindow(QMainWindow):
         )
 
     def _open_shortcut_settings(self) -> None:
+        if is_windows():
+            return
         fallback = _fallback_command()
         if open_shortcut_settings():
             self.result_label.setText(
@@ -1834,6 +1952,9 @@ class MainWindow(QMainWindow):
             self.result_label.setText(f"请手动打开 KDE 快捷键设置；命令：{fallback} lock")
 
     def _retry_hotkey(self) -> None:
+        if self.windows_hotkeys is not None:
+            self._start_windows_hotkeys()
+            return
         lock_ok = self._try_start_input_hotkey()
         self._try_start_gesture_hotkey()
         if lock_ok:
@@ -1858,11 +1979,14 @@ class MainWindow(QMainWindow):
         """Open the recorder while the current global listener is paused."""
         self.show_window()
         old_text = self.controller.config.hotkey_preferred
-        self.input_hotkey.stop()
         self._input_hotkey_active = False
-        self.gesture_hotkey.stop()
         self._gesture_hotkey_active = False
-        self.portal.stop(join=True)
+        if self.windows_hotkeys is not None:
+            self.windows_hotkeys.stop(join=True)
+        else:
+            self.input_hotkey.stop()
+            self.gesture_hotkey.stop()
+            self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
         self.hotkey_label.setText("正在修改锁屏快捷键…")
 
@@ -1882,7 +2006,8 @@ class MainWindow(QMainWindow):
                         self.result_label.setText(f"保存快捷键失败：{exc}")
                         self.start_hotkeys()
                         return
-                    self._replace_input_hotkey(new_text)
+                    if self.windows_hotkeys is None:
+                        self._replace_input_hotkey(new_text)
                     new_hotkey = parse_qt_hotkey(new_text)
                     display = new_hotkey.display if new_hotkey is not None else new_text
                     self._hotkey_display = display
@@ -1893,11 +2018,14 @@ class MainWindow(QMainWindow):
         """Open the recorder for the optional swipe hotkey with both listeners paused."""
         self.show_window()
         old_text = self.controller.config.swipe_hotkey_preferred
-        self.input_hotkey.stop()
         self._input_hotkey_active = False
-        self.gesture_hotkey.stop()
         self._gesture_hotkey_active = False
-        self.portal.stop(join=True)
+        if self.windows_hotkeys is not None:
+            self.windows_hotkeys.stop(join=True)
+        else:
+            self.input_hotkey.stop()
+            self.gesture_hotkey.stop()
+            self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
         self.gesture_hotkey_label.setText("正在修改下滑快捷键…")
 
@@ -1917,7 +2045,8 @@ class MainWindow(QMainWindow):
                         self.result_label.setText(f"保存下滑快捷键失败：{exc}")
                         self.start_hotkeys()
                         return
-                    self._replace_gesture_hotkey(new_text)
+                    if self.windows_hotkeys is None:
+                        self._replace_gesture_hotkey(new_text)
                     new_hotkey = parse_qt_hotkey(new_text)
                     display = new_hotkey.display if new_hotkey is not None else new_text
                     self._gesture_hotkey_display = display
@@ -1948,9 +2077,12 @@ class MainWindow(QMainWindow):
                 dialog.reject()
             except Exception:  # noqa: BLE001
                 pass
-        self.input_hotkey.stop()
-        self.gesture_hotkey.stop()
-        self.portal.stop(join=True)
+        if self.windows_hotkeys is not None:
+            self.windows_hotkeys.stop(join=True)
+        else:
+            self.input_hotkey.stop()
+            self.gesture_hotkey.stop()
+            self.portal.stop(join=True)
         self.controller.stop()
         if self.tray is not None:
             self.tray.hide()
@@ -1958,13 +2090,18 @@ class MainWindow(QMainWindow):
 
 def _install_single_instance(window: MainWindow) -> tuple[QLocalServer | None, bool]:
     """Return (server, already_running)."""
-    target = runtime_dir()
-    try:
-        ensure_private_dir(target)
-    except OSError:
-        log.warning("cannot create runtime directory for single-instance socket", exc_info=True)
-        return None, False
-    socket_path = str(target / "app.sock")
+    if is_windows():
+        # QLocalServer names map to named pipes on Windows; filesystem paths
+        # are not accepted there.
+        socket_path = instance_name()
+    else:
+        target = runtime_dir()
+        try:
+            ensure_private_dir(target)
+        except OSError:
+            log.warning("cannot create runtime directory for single-instance socket", exc_info=True)
+            return None, False
+        socket_path = instance_name()
     probe = QLocalSocket()
     probe.connectToServer(socket_path)
     if probe.waitForConnected(200):
@@ -1993,7 +2130,7 @@ def _install_single_instance(window: MainWindow) -> tuple[QLocalServer | None, b
     return server, False
 
 
-def run_gui(*, show_window: bool = False, debug: bool = False) -> int:
+def run_gui(*, show_window: bool = False, debug: bool = False, tray: bool = False) -> int:
     setup_logging(debug)
     app = QApplication([sys.argv[0]])
     app.setApplicationName(APP_NAME)
@@ -2010,7 +2147,7 @@ def run_gui(*, show_window: bool = False, debug: bool = False) -> int:
         QMessageBox.critical(
             None,
             APP_NAME_ZH,
-            f"无法读取配置或配对记录：\n{exc}\n\n请修复或移走 ~/.config/phonelock/ 下的文件后重试。",
+            f"无法读取配置或配对记录：\n{exc}\n\n请修复或移走 {config_dir()} 下的文件后重试。",
         )
         return 1
 
@@ -2030,7 +2167,7 @@ def run_gui(*, show_window: bool = False, debug: bool = False) -> int:
     # A tray application normally starts silently. The first run (or a state
     # with no paired phone yet) opens the main window so pairing is easy to
     # find; explicit `--show` always opens it.
-    should_show = show_window or window.tray is None or not trust.peers()
+    should_show = show_window or (not tray and (window.tray is None or not trust.peers()))
     if should_show:
         window.show_window()
     return app.exec()
@@ -2043,5 +2180,6 @@ __all__ = [
     "PhoneLockController",
     "PortalHotkey",
     "parse_manual_address",
+    "popup_position",
     "run_gui",
 ]

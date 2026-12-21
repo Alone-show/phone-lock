@@ -55,7 +55,8 @@ def test_cli_lock_uses_saved_address(tmp_path) -> None:
     thread.start()
 
     config_home = tmp_path / "config"
-    config_dir = config_home / "phonelock"
+    windows = os.name == "nt"
+    config_dir = config_home / ("PhoneLock" if windows else "phonelock")
     config_dir.mkdir(parents=True)
     save_config(
         AppConfig(device_id=PC_ID, device_name="PC Test", active_phone_id=PHONE_ID),
@@ -74,16 +75,20 @@ def test_cli_lock_uses_saved_address(tmp_path) -> None:
     )
 
     env = dict(os.environ)
-    env["XDG_CONFIG_HOME"] = str(config_home)
-    env["XDG_STATE_HOME"] = str(tmp_path / "state")
-    env["XDG_RUNTIME_DIR"] = str(tmp_path / "run")
-    (tmp_path / "run").mkdir()
+    if windows:
+        env["LOCALAPPDATA"] = str(config_home)
+    else:
+        env["XDG_CONFIG_HOME"] = str(config_home)
+        env["XDG_STATE_HOME"] = str(tmp_path / "state")
+        env["XDG_RUNTIME_DIR"] = str(tmp_path / "run")
+        (tmp_path / "run").mkdir()
     proc = subprocess.run(
         [sys.executable, "-m", "phonelock", "lock"],
         cwd=Path(__file__).parents[1],
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=15,
         check=False,
     )

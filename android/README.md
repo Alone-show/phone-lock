@@ -20,7 +20,7 @@ cd phone-lock/android
 
 仓库根目录的 `scripts/build_apk.sh` 会读取 `PHONELOCK_KEYSTORE_FILE`、`PHONELOCK_KEYSTORE_PASSWORD`、`PHONELOCK_KEY_ALIAS`、`PHONELOCK_KEY_PASSWORD` 环境变量（本地也可放在 `~/.config/phonelock-release/keystore.env`），执行 `assembleRelease`，把签名 APK 复制到 `dist/phonelock-<版本>.apk`，并用 `apksigner` 校验签名。
 
-`PHONELOCK_VERSION` 和 `PHONELOCK_VERSION_CODE` 可以覆盖 versionName/versionCode；默认分别是 `1.0.4` 和 `1`。没有签名配置时 release 构建不会生成可发布的签名 APK，构建脚本会直接报错。
+`PHONELOCK_VERSION` 和 `PHONELOCK_VERSION_CODE` 可以覆盖 versionName/versionCode；默认分别是 `1.0.5` 和 `1`。没有签名配置时 release 构建不会生成可发布的签名 APK，构建脚本会直接报错。
 
 GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secrets 完成同样的构建。
 

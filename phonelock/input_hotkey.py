@@ -19,6 +19,8 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
+from .platform_support import is_windows
+
 log = logging.getLogger(__name__)
 
 EV_KEY = 1
@@ -167,6 +169,9 @@ def parse_qt_hotkey(text: str) -> Hotkey | None:
     return parse_hotkey("+".join(tokens))
 
 
+_WINDOWS_RESERVED_META_KEYS = {"L", "D", "E", "R", "I", "X", "S", "A", "V", "P", "U", "TAB"}
+
+
 def validate_hotkey_safety(hotkey: Hotkey) -> str | None:
     """Return a user-facing warning for chords that are unsafe as global hotkeys."""
     tokens = set(hotkey.modifier_tokens)
@@ -180,7 +185,15 @@ def validate_hotkey_safety(hotkey: Hotkey) -> str | None:
         if hotkey.key_label in typing_keys:
             return "Shift 加字母、数字或编辑键会在正常打字时触发锁屏，请换成 F1–F12 等非编辑键。"
     elif not tokens & strong_modifiers:
-        return "快捷键至少需要包含 Ctrl、Alt 或 Meta 之一，避免和正常输入冲突。"
+        return "快捷键至少需要包含 Ctrl、Alt、Shift 或 Win 之一，避免和正常输入冲突。"
+    if is_windows():
+        if "META" in tokens and hotkey.key_label in _WINDOWS_RESERVED_META_KEYS:
+            if hotkey.key_label == "L" and tokens == {"META"}:
+                return "Win+L 是 Windows 锁定电脑的系统快捷键，请换一个组合。"
+            return "这个组合包含 Windows 系统保留的 Win 快捷键，请换一个组合。"
+        if tokens == {"CTRL", "ALT"} and hotkey.key_label == "Delete":
+            return "Ctrl+Alt+Del 是 Windows 系统保留组合，请换一个组合。"
+        return None
     if tokens == {"META"} and hotkey.key_label == "L":
         return "Meta+L 是 KDE 锁定电脑的快捷键，请换一个组合。"
     if tokens == {"CTRL", "ALT"} and hotkey.key_label in {

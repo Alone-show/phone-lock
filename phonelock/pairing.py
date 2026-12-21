@@ -150,8 +150,45 @@ def _safe_send(sock: socket.socket, message: dict[str, object]) -> None:
         pass
 
 
+def _drain_before_close(sock: socket.socket) -> None:
+    """Half-close and briefly drain so Windows does not reset a rejection.
+
+    Winsock sends RST when a socket is closed with unread data in its receive
+    buffer. Without draining, the peer can lose the final pair_reject frame and
+    report "closed" instead of "peer_declined".
+    """
+
+    try:
+        sock.shutdown(socket.SHUT_WR)
+    except OSError:
+        return
+    try:
+        original_timeout = sock.gettimeout()
+    except OSError:
+        original_timeout = None
+    deadline = time.monotonic() + 0.25
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            sock.settimeout(min(0.05, max(0.01, remaining)))
+            try:
+                data = sock.recv(4096)
+            except (OSError, TimeoutError):
+                break
+            if not data:
+                break
+    finally:
+        try:
+            sock.settimeout(original_timeout)
+        except OSError:
+            pass
+
+
 def _reject(sock: socket.socket, reason: str) -> None:
     _safe_send(sock, {"v": 1, "type": "pair_reject", "reason": reason[:32] or "declined"})
+    _drain_before_close(sock)
 
 
 def _peer_reject_reason(message: dict[str, object]) -> str:

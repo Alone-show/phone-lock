@@ -191,13 +191,29 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--debug", action="store_true", help="把调试日志写到 stderr")
     parser.add_argument("--version", action="version", version=f"PhoneLock {__version__}")
     subcommands = parser.add_subparsers(dest="command")
-    subcommands.add_parser("lock", help="立即锁定当前目标手机（可用于 KDE 手动绑定快捷键）")
+    subcommands.add_parser("lock", help="立即锁定当前目标手机（可用于手动绑定快捷键）")
     subcommands.add_parser("swipe", help="让当前目标手机下滑一次（下一个短视频）")
     subcommands.add_parser("status", help="显示已配对手机、当前目标和在线情况")
     return parser
 
 
+def _ensure_utf8_streams() -> None:
+    """Keep Chinese CLI output printable when stdout/stderr are redirected."""
+
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        encoding = (getattr(stream, "encoding", "") or "").replace("-", "").lower()
+        if encoding == "utf8":
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_streams()
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "lock":
@@ -208,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status()
     from .app import run_gui
 
-    return run_gui(show_window=bool(args.show), debug=bool(args.debug))
+    return run_gui(show_window=bool(args.show), debug=bool(args.debug), tray=bool(args.tray))
 
 
 if __name__ == "__main__":

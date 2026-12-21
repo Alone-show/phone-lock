@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import socket
-import struct
 import threading
 import time
 from collections.abc import Callable
@@ -21,17 +20,14 @@ from .constants import (
     PROTOCOL_VERSION,
 )
 from .errors import DiscoveryError
+from .netif import InterfaceInfo, ipv4_interfaces, normalize_interfaces
 from .pairing import DeviceIdentity
 from .wire import valid_device_id, valid_kind, valid_name
 
 log = logging.getLogger(__name__)
 
 _MAX_ANNOUNCE_BYTES = 2048
-_SIOCGIFADDR = 0x8915
-_SIOCGIFBRDADDR = 0x8919
-_SIOCGIFFLAGS = 0x8913
-_IFF_UP = 0x1
-_IFF_LOOPBACK = 0x8
+INTERFACE_REFRESH_INTERVAL = 15.0
 
 
 @dataclass(frozen=True)
@@ -84,49 +80,6 @@ def parse_announce(data: bytes, host: str) -> Peer | None:
     return Peer(str(device_id), str(name), str(kind), host, int(port), time.monotonic())
 
 
-def _ifreq(name: str) -> bytes:
-    return struct.pack("256s", name.encode("utf-8")[:15])
-
-
-def ipv4_interfaces() -> list[tuple[str, str, str | None]]:
-    """Best-effort Linux IPv4 interface list: (name, address, broadcast)."""
-    result: list[tuple[str, str, str | None]] = []
-    try:
-        import fcntl
-
-        probes: list[tuple[str, socket.socket]] = []
-        try:
-            for _index, name in socket.if_nameindex():
-                if not name or name == "lo":
-                    continue
-                probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                probes.append((name, probe))
-            for name, probe in probes:
-                try:
-                    flags = struct.unpack_from("H", fcntl.ioctl(probe.fileno(), _SIOCGIFFLAGS, _ifreq(name)), 16)[0]
-                    if not flags & _IFF_UP or flags & _IFF_LOOPBACK:
-                        continue
-                    address = socket.inet_ntoa(
-                        fcntl.ioctl(probe.fileno(), _SIOCGIFADDR, _ifreq(name))[20:24]
-                    )
-                    broadcast: str | None
-                    try:
-                        broadcast = socket.inet_ntoa(
-                            fcntl.ioctl(probe.fileno(), _SIOCGIFBRDADDR, _ifreq(name))[20:24]
-                        )
-                    except OSError:
-                        broadcast = None
-                    result.append((name, address, broadcast))
-                except OSError:
-                    continue
-        finally:
-            for _name, probe in probes:
-                probe.close()
-    except (ImportError, OSError):
-        pass
-    return result
-
-
 class DiscoveryService:
     """Announce this device and collect announcements from peers."""
 
@@ -139,6 +92,7 @@ class DiscoveryService:
         announce_interval: float = ANNOUNCE_INTERVAL,
         peer_timeout: float = PEER_TIMEOUT,
         on_peer: Callable[[Peer], None] | None = None,
+        interface_refresh: float = INTERFACE_REFRESH_INTERVAL,
     ) -> None:
         self.identity = identity.validated()
         self.port = int(port)
@@ -146,6 +100,7 @@ class DiscoveryService:
         self.announce_interval = announce_interval
         self.peer_timeout = peer_timeout
         self.on_peer = on_peer
+        self.interface_refresh = max(0.0, float(interface_refresh))
         self.bound_port = 0
         self._listener: socket.socket | None = None
         self._sender: socket.socket | None = None
@@ -153,12 +108,14 @@ class DiscoveryService:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._peers: dict[str, Peer] = {}
-        self._interfaces: list[tuple[str, str, str | None]] = []
+        self._interfaces: list[InterfaceInfo] = []
 
     def start(self) -> None:
         if self._listener is not None:
             return
         listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Windows and POSIX both benefit from sharing UDP discovery with the
+        # short-lived CLI listener while the GUI is running.
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try:
@@ -178,16 +135,9 @@ class DiscoveryService:
         except OSError:
             pass
         self._sender = sender
-        self._interfaces = ipv4_interfaces()
+        self._interfaces = normalize_interfaces(ipv4_interfaces())
 
-        joined = 0
-        for _name, address, _broadcast in self._interfaces:
-            try:
-                mreq = socket.inet_aton(self.group) + socket.inet_aton(address)
-                listener.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
-                joined += 1
-            except OSError:
-                continue
+        joined = self._join_multicast(self._interfaces)
         if joined == 0:
             try:
                 mreq = socket.inet_aton(self.group) + socket.inet_aton("0.0.0.0")
@@ -202,6 +152,29 @@ class DiscoveryService:
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name="phonelock-discovery", daemon=True)
         self._thread.start()
+
+    def _join_multicast(self, interfaces: list[InterfaceInfo]) -> int:
+        listener = self._listener
+        if listener is None:
+            return 0
+        joined = 0
+        for _name, address, _broadcast in interfaces:
+            try:
+                mreq = socket.inet_aton(self.group) + socket.inet_aton(address)
+                listener.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+                joined += 1
+            except OSError:
+                continue
+        return joined
+
+    def _refresh_interfaces(self) -> None:
+        fresh = normalize_interfaces(ipv4_interfaces())
+        if fresh == self._interfaces:
+            return
+        log.debug("discovery interfaces changed: %s", fresh)
+        self._interfaces = fresh
+        if fresh:
+            self._join_multicast(fresh)
 
     def _send_announcement(self) -> None:
         sender = self._sender
@@ -236,8 +209,18 @@ class DiscoveryService:
     def _run(self) -> None:
         assert self._listener is not None
         next_announce = 0.0
+        next_refresh = (
+            time.monotonic() + self.interface_refresh if self.interface_refresh > 0 else float("inf")
+        )
         while not self._stop.is_set():
             now = time.monotonic()
+            if now >= next_refresh:
+                try:
+                    self._refresh_interfaces()
+                except Exception:
+                    log.debug("discovery interface refresh failed", exc_info=True)
+                next_refresh = time.monotonic() + self.interface_refresh
+                now = time.monotonic()
             if now >= next_announce:
                 self._send_announcement()
                 next_announce = now + self.announce_interval
