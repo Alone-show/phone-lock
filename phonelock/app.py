@@ -1231,7 +1231,6 @@ class MainWindow(QMainWindow):
         self._snapshot: UiSnapshot | None = None
         self._signatures: dict[str, object] = {}
         self._pair_dialog: PairDialog | None = None
-        self._notified_hidden = False
         self._cleaned = False
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
@@ -1539,11 +1538,6 @@ class MainWindow(QMainWindow):
         y = available.y() + available.height() - self.tray_popup.height() - margin
         self.tray_popup.move(x, y)
 
-    def _notify(self, title: str, message: str, *, warning: bool = False) -> None:
-        if self.tray is not None:
-            icon = QSystemTrayIcon.MessageIcon.Warning if warning else QSystemTrayIcon.MessageIcon.Information
-            self.tray.showMessage(title, message, icon, 4500 if warning else 3000)
-
     def _selected_id(self, widget: QListWidget) -> str | None:
         item = widget.currentItem()
         if item is None:
@@ -1755,14 +1749,11 @@ class MainWindow(QMainWindow):
     def _on_pair_succeeded(self, success: PairSuccess) -> None:
         message = f"已与「{success.peer.name}」配对，当前目标手机已切换为它。"
         self.result_label.setText(message)
-        self._notify("配对成功", message)
         self._refresh()
 
     def _on_pair_failed(self, reason: str) -> None:
         message = pair_message(reason)
         self.result_label.setText(message)
-        if reason not in {"declined", "peer_declined"}:
-            self._notify("配对未完成", message, warning=True)
         self._refresh()
 
     def _on_lock_started(self, name: str) -> None:
@@ -1774,11 +1765,8 @@ class MainWindow(QMainWindow):
         name = report.phone_name or "手机"
         if success:
             self.result_label.setText(f"{message}（{name}）")
-            if self.controller.config.notify_on_success:
-                self._notify("手机已锁定", message)
         else:
             self.result_label.setText(f"{name}：{message}")
-            self._notify("锁屏未完成", message, warning=True)
         self._refresh()
 
     def _on_gesture_started(self, name: str) -> None:
@@ -1790,11 +1778,8 @@ class MainWindow(QMainWindow):
         name = report.phone_name or "手机"
         if success:
             self.result_label.setText(f"{message}（{name}）")
-            if self.controller.config.notify_on_success:
-                self._notify("短视频已切换", message)
         else:
             self.result_label.setText(f"{name}：{message}")
-            self._notify("下滑未完成", message, warning=True)
         self._refresh()
 
     def _on_warning(self, message: str) -> None:
@@ -2008,9 +1993,6 @@ class MainWindow(QMainWindow):
         if self.tray is not None and not self._cleaned:
             event.ignore()
             self.hide()
-            if not self._notified_hidden:
-                self._notified_hidden = True
-                self._notify("快捷锁屏仍在运行", "窗口已隐藏到托盘；全局快捷键继续有效。")
             return
         super().closeEvent(event)
 
@@ -2117,16 +2099,6 @@ def run_gui(*, show_window: bool = False, debug: bool = False) -> int:
     should_show = show_window or window.tray is None or not trust.peers()
     if should_show:
         window.show_window()
-    else:
-        def announce_tray() -> None:
-            if not window.isVisible():
-                window._notify(
-                    "快捷锁屏正在托盘运行",
-                    f"按 {window._hotkey_display} 锁屏；按 {window._gesture_hotkey_display} 下滑短视频；"
-                    "左键托盘图标打开面板，右键打开菜单。",
-                )
-
-        QTimer.singleShot(800, announce_tray)
     return app.exec()
 
 

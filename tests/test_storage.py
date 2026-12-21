@@ -25,11 +25,11 @@ def test_config_roundtrip_and_permissions(tmp_path) -> None:
     saved = load_config(path)
     assert saved.device_id == config.device_id
     config.active_phone_id = "phone-1"
-    config.notify_on_success = False
+    config.swipe_hotkey_preferred = "ALT+W"
     save_config(config, path)
     again = load_config(path)
     assert again.active_phone_id == "phone-1"
-    assert again.notify_on_success is False
+    assert again.swipe_hotkey_preferred == "ALT+W"
 
 
 def test_corrupt_config_raises(tmp_path) -> None:

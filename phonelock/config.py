@@ -19,7 +19,6 @@ class AppConfig:
     device_id: str
     device_name: str
     active_phone_id: str | None = None
-    notify_on_success: bool = True
     hotkey_preferred: str = DEFAULT_HOTKEY
     swipe_hotkey_preferred: str = DEFAULT_SWIPE_HOTKEY
     input_hotkey_enabled: bool = True
@@ -30,7 +29,6 @@ class AppConfig:
             "device_id": self.device_id,
             "device_name": self.device_name,
             "active_phone_id": self.active_phone_id,
-            "notify_on_success": self.notify_on_success,
             "hotkey_preferred": self.hotkey_preferred,
             "swipe_hotkey_preferred": self.swipe_hotkey_preferred,
             "input_hotkey_enabled": self.input_hotkey_enabled,
@@ -48,7 +46,6 @@ def _validate(data: object) -> AppConfig:
     device_id = data.get("device_id")
     device_name = data.get("device_name")
     active = data.get("active_phone_id")
-    notify = data.get("notify_on_success", True)
     hotkey = data.get("hotkey_preferred", DEFAULT_HOTKEY)
     swipe_hotkey = data.get("swipe_hotkey_preferred", DEFAULT_SWIPE_HOTKEY)
     input_hotkey = data.get("input_hotkey_enabled", True)
@@ -58,8 +55,6 @@ def _validate(data: object) -> AppConfig:
         raise ConfigError("config.json 的 device_name 无效")
     if active is not None and not valid_device_id(active):
         raise ConfigError("config.json 的 active_phone_id 无效")
-    if not isinstance(notify, bool):
-        raise ConfigError("config.json 的通知开关无效")
     if not isinstance(input_hotkey, bool):
         raise ConfigError("config.json 的 input_hotkey_enabled 开关无效")
     if not isinstance(hotkey, str) or not hotkey:
@@ -70,7 +65,6 @@ def _validate(data: object) -> AppConfig:
         device_id=str(device_id),
         device_name=clip_utf8(device_name),
         active_phone_id=active,
-        notify_on_success=notify,
         hotkey_preferred=hotkey,
         swipe_hotkey_preferred=swipe_hotkey,
         input_hotkey_enabled=input_hotkey,

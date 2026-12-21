@@ -15,6 +15,7 @@
 - 手机开机后只恢复后台锁屏服务，不自动弹出 App 界面；部分厂商还需要手动允许自启动/后台高耗电。
 - 默认远程锁屏由设备管理员 `lockNow()` 完成，下一次解锁需要 PIN/图案/密码；可选的“指纹兼容模式”通过无障碍服务模拟按电源键，允许指纹解锁。
 - 下滑快捷键通过同一个无障碍服务执行一次手指上滑手势；需要手机屏幕点亮且停留在短视频界面。下滑快捷键依赖电脑端的系统键盘监听，KDE portal 只作为锁屏快捷键的回退。
+- 电脑端不弹系统通知；锁屏、下滑和配对结果只显示在设置窗口和托盘面板里。
 - 局域网发现使用 UDP 组播和广播；路由器禁止组播或开启客户端隔离时，可以用手机屏幕上显示的 IP 手动配对。
 - 不随电脑开机自启；登录 KDE 后由自启动项启动托盘应用。手机重启后服务会尝试恢复，部分系统不允许后台拉起时，打开一次 App 即可。
 
@@ -43,7 +44,7 @@ phone-lock/
 
 ```bash
 sudo apt update
-sudo apt install ./phonelock_1.0.3-1_all.deb
+sudo apt install ./phonelock_1.0.4-1_all.deb
 ```
 
 deb 使用系统的 Python 3、`python3-pyside6.*` 和 `python3-cryptography`，不捆绑第三方库；当前面向 Ubuntu 26.04 的软件源，其他版本需要能提供这些依赖。安装后命令是 `/usr/bin/phonelock`，并会安装应用图标、桌面入口和 KDE 登录自启动项。
@@ -74,7 +75,7 @@ cd phone-lock
 从 [GitHub Releases](https://github.com/Alone-show/phone-lock/releases) 下载 `phonelock-<版本>.apk`（release 签名）。把它传到手机安装，或在已授权的电脑上执行（只替换目标序列号，不要误装到别的设备）：
 
 ```bash
-adb -s <手机序列号> install -r phonelock-1.0.3.apk
+adb -s <手机序列号> install -r phonelock-1.0.4.apk
 ```
 
 如果手机上已经装过 debug 版，因为签名不同，需要先卸载旧版再安装 release 版；卸载会清除配对，需要重新配对一次。运行时不要求打开开发者选项或无线调试。
@@ -224,11 +225,11 @@ phonelock status  # 列出已配对手机、当前目标与在线情况
 
 仓库使用 GitHub Actions 的 `Release` 流程：推送 `v*` 标签后自动运行测试、构建 deb 和签名 release APK，并创建 GitHub Release。
 
-发布前确认 `pyproject.toml` 的版本与标签一致（例如 `1.0.3` / `v1.0.3`），然后：
+发布前确认 `pyproject.toml` 的版本与标签一致（例如 `1.0.4` / `v1.0.4`），然后：
 
 ```bash
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.0.4
+git push origin v1.0.4
 ```
 
 Release 资产：
@@ -255,7 +256,7 @@ GitHub 仓库需要配置 Actions secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID
 
 电脑端文件：
 
-- `~/.config/phonelock/config.json`：电脑 ID/名称、当前目标手机、通知设置；权限 `0600`。
+- `~/.config/phonelock/config.json`：电脑 ID/名称、当前目标手机、快捷键等设置；权限 `0600`。
 - `~/.config/phonelock/trust.json`：已配对手机和配对密钥；权限 `0600`。**不要发给别人**。
 - `~/.local/state/phonelock/desktop.log`：运行日志，不记录配对码或密钥。
 
