@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">快捷锁屏</string>
+    <string name="notification_channel_name">锁屏服务</string>
+    <string name="notification_channel_description">保持局域网监听，接收已配对电脑的锁屏请求</string>
+    <string name="notification_title">快捷锁屏正在运行</string>
+    <string name="notification_text">等待已配对电脑的锁屏请求</string>
+    <string name="device_admin_description">允许“快捷锁屏”根据已配对电脑的请求立即锁屏。此权限不能擦除数据、修改锁屏密码或解锁设备。</string>
+</resources>

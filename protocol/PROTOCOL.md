@@ -1,0 +1,131 @@
+# PhoneLock 局域网协议（v1）
+
+PhoneLock 只做一件事：让已配对的电脑请求手机立即锁屏。协议不依赖账号、云服务或 ADB。
+
+## 1. 传输与帧
+
+- 发现：UDP 端口 `53319`，组播组 `224.0.0.167`，同时发往各 IPv4 接口的广播地址。
+- 控制：TCP 端口 `53320`。配对和锁屏都用这个端口；每台设备都监听它。
+- 所有 TCP 消息采用同一帧格式：`4 字节大端无符号长度 N` + `N 字节 UTF-8 JSON`。`1 <= N <= 65536`。JSON 顶层必须是对象。
+- 所有消息都有 `"v": 1` 和 `"type"`。`v` 不匹配、类型未知、帧过大或 JSON 非法时直接断开。未知字段忽略。
+- 字符串为 UTF-8。二进制字段用标准 Base64（带 `=` 填充）。
+- 长度限制：`device_id` 1–64 个字符，字符集 `[A-Za-z0-9._-]`；`name` 原值不超过 64 个 UTF-8 字节；`kind` 只能是 `pc` 或 `phone`；随机数、`request_id`、`nonce` 固定 16 字节；端口 1–65535。
+- 每次连接只处理一个配对或一次锁屏请求，结束后关闭。
+
+## 2. 发现消息（UDP）
+
+每台设备每隔约 2 秒广播：
+
+```json
+{"v":1,"type":"announce","device_id":"<id>","name":"<显示名>","kind":"pc","port":53320}
+```
+
+接收方用 UDP 源地址作为设备 IP，忽略自己的 `device_id`，按 `device_id` 去重。公告只用于显示“附近设备”和更新地址，**不能作为身份凭据**。连续约 8 秒收不到公告即视为离线。
+
+## 3. 字节拼接
+
+定义 `lp(x) = uint32be(len(x)) || x`，其中字符串先按 UTF-8 转成字节。所有标签都是 ASCII。
+
+## 4. 配对
+
+TCP 客户端是“发起方”，服务端是“响应方”。双方都可以发起。双方先各自生成一次性的 P-256（secp256r1）密钥对。
+
+### 4.1 消息
+
+发起方发送 `pair_hello`，响应方回复 `pair_hello`（响应方不可用时回复 `pair_reject`）：
+
+```json
+{"v":1,"type":"pair_hello","device_id":"...","name":"...","kind":"pc",
+ "eph_pub":"<SubjectPublicKeyInfo DER 的 Base64>","nonce":"<16 字节随机数的 Base64>"}
+```
+
+任一方拒绝/取消时发送：
+
+```json
+{"v":1,"type":"pair_reject","reason":"declined"}
+```
+
+`reason` 供显示用，常见值：`declined`、`not_available`、`busy`、`protocol_error`。收到拒绝的一方必须停止并丢弃本次配对材料。
+
+双方用户确认后，各自发送：
+
+```json
+{"v":1,"type":"pair_confirm","mac":"<Base64>"}
+```
+
+### 4.2 计算
+
+设发起方 `hello` 为 `I`，响应方 `hello` 为 `R`，顺序固定：
+
+```
+T = "phonelock/v1/pair" ||
+    lp(I.device_id) || lp(I.name) || lp(I.kind) || lp(I.eph_pub) || lp(I.nonce) ||
+    lp(R.device_id) || lp(R.name) || lp(R.kind) || lp(R.eph_pub) || lp(R.nonce)
+
+Z = P-256 ECDH(I.eph_priv, R.eph_pub) = P-256 ECDH(R.eph_priv, I.eph_pub)   // 32 字节 x 坐标
+salt = I.nonce || R.nonce
+PRK = HKDF-Extract(SHA-256, salt, Z)
+
+pair_key = HKDF-Expand(SHA-256, PRK, "phonelock/v1/pair-key", 32)
+sas_raw  = HKDF-Expand(SHA-256, PRK, "phonelock/v1/sas" || SHA-256(T), 8)
+sas      = (uint32be(sas_raw[0:4]) mod 1000000)，十进制左补零到 6 位
+
+confirm_mac = HMAC-SHA256(pair_key, "phonelock/v1/confirm" || lp(SHA-256(T)))
+```
+
+两个 `pair_hello` 中的公钥必须是 P-256 曲线上的有效点，长度不得超过 512 字节。双方计算出的 6 位 `sas` 必须相同，且两端用户各自在自己的界面上看到这个码并点“确认”。在收到对方 `pair_confirm` 并用常量时间比较验证 `confirm_mac` 之前，不得保存 `pair_key`。`sas` 与 `pair_key` 都不写入日志。
+
+配对成功时保存：对方 `device_id`、显示名、`kind`、`pair_key`。同一对设备重新配对时替换旧密钥。
+
+### 4.3 会话时序与超时
+
+1. 发起方连接并发送 `pair_hello`；响应方验证后回复自己的 `pair_hello`。
+2. 双方计算 `Z`、`pair_key`、`sas`，显示确认界面。两端都必须在看到相同的 `sas` 后由用户显式确认。
+3. 任一方本地拒绝、会话超过 60 秒、或收到 `pair_reject`：发送/处理拒绝并丢弃材料。
+4. 双方确认后各自发送 `pair_confirm`，然后读取对方的 `pair_confirm` 或 `pair_reject`。验证通过才保存；收到拒绝或校验失败则不保存。
+5. 一次配对会话结束后关闭连接。配对失败不得留下半条信任记录。
+
+响应方若当前不允许配对（例如手机 App 不在前台），在读完 `pair_hello` 后回复 `pair_reject`、`reason=not_available`，不发送自己的 `hello`。
+
+## 5. 锁屏
+
+只有电脑向手机发起。设配对密钥为 `pair_key`，目标记录为 `(pc_id, phone_id)`。每次请求使用新的 16 字节 `request_id` 和手机生成的 16 字节 `nonce`。
+
+1. 电脑连接手机并发送：
+   ```json
+   {"v":1,"type":"lock_begin","pc_id":"...","phone_id":"...","request_id":"<b64>"}
+   ```
+2. 手机按 `pc_id` 查配对记录，并确认 `phone_id` 是自己。未知或不匹配时回复 `lock_reject`（`reason=unknown_peer`）并关闭。否则保存本次 `request_id`，生成随机 `nonce` 并回复：
+   ```json
+   {"v":1,"type":"lock_challenge","request_id":"<b64>","nonce":"<b64>"}
+   ```
+3. 电脑计算并发送：
+   ```json
+   {"v":1,"type":"lock_commit","request_id":"<b64>","tag":"<b64>"}
+   ```
+   其中：
+   ```
+   tag = HMAC-SHA256(pair_key,
+       "phonelock/v1/lock" || lp(pc_id) || lp(phone_id) || lp(request_id) || lp(nonce))
+   ```
+4. 手机用常量时间比较验证 `tag`。不通过就关闭连接，不执行锁屏，也不返回带签名的结果（避免给猜测者反馈）。通过后：
+   - 先检查设备管理员已激活且系统已设置安全锁屏；否则返回 `admin_required` 或 `insecure_lock`。
+   - 调用系统锁屏（Android `DevicePolicyManager.lockNow()`）。抛异常返回 `system_denied`；成功返回 `locked`。
+   - 回复：
+     ```json
+     {"v":1,"type":"lock_result","request_id":"<b64>","status":"locked","tag":"<b64>"}
+     ```
+     ```
+     result_tag = HMAC-SHA256(pair_key,
+         "phonelock/v1/result" || lp(pc_id) || lp(phone_id) || lp(request_id) || lp(nonce) || lp(status))
+     ```
+5. 电脑验证 `request_id` 和 `result_tag`。只有 `status == "locked"` 且 HMAC 正确才算成功。其它带正确 HMAC 的状态是明确的失败原因。连接失败、超时、没有收到结果或 HMAC 不正确都算“未确认”，界面不得显示成功。
+
+`nonce` 每次连接重新生成、连接结束即失效，因此不需要比较两端时钟。服务端可以对异常请求限速并在超时后断开。
+
+## 6. 安全边界
+
+- 威胁模型针对同一局域网内的其他设备。配对码由两端用户核对，用于发现中间人；之后锁屏请求由 `pair_key` 的 HMAC 认证，未配对设备不能触发锁屏。
+- 不加密发现公告和锁屏报文内容。锁屏不是敏感数据；协议不传输消息、文件、密码或解锁能力。
+- V1 没有前向保密：`pair_key` 一旦泄露，之前抓到的锁屏流量中若含有可重放的挑战，理论上需要同时知道手机每次的新随机数；挑战不会复用。重新配对会替换密钥。
+- 协议只使用成熟原语（P-256 ECDH、SHA-256、HKDF-SHA256、HMAC-SHA256），不自定义密码算法。Python 与 Kotlin 实现必须通过同一组 `protocol/test-vectors.json`。

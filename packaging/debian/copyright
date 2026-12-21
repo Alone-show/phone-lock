@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: PhoneLock
+Source: https://github.com/Alone-show/phone-lock
+
+Files: *
+Copyright: 2026 Alone-show
+License: all-rights-reserved
+ All rights reserved. No permission is granted to use, copy, modify, or
+ distribute this software except as expressly authorized by the copyright
+ holder.

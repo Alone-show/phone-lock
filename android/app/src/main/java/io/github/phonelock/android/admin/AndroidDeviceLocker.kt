@@ -1,0 +1,25 @@
+package io.github.phonelock.android.admin
+
+import android.app.admin.DevicePolicyManager
+import android.app.KeyguardManager
+import android.content.ComponentName
+import android.content.Context
+import io.github.phonelock.android.net.LockDeviceState
+
+/** Reads the real DevicePolicyManager/KeyguardManager state for a lock request. */
+class AndroidDeviceLocker(context: Context) : LockDeviceState {
+    private val appContext = context.applicationContext
+    private val devicePolicyManager =
+        appContext.getSystemService(DevicePolicyManager::class.java)
+    private val keyguardManager = appContext.getSystemService(KeyguardManager::class.java)
+    private val admin = ComponentName(appContext, LockDeviceAdminReceiver::class.java)
+
+    override fun isAdminActive(): Boolean = devicePolicyManager.isAdminActive(admin)
+
+    override fun isDeviceSecure(): Boolean = keyguardManager.isDeviceSecure
+
+    @Suppress("DEPRECATION")
+    override fun lockNow() {
+        devicePolicyManager.lockNow()
+    }
+}

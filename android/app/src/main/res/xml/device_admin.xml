@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The app only asks to force-lock the screen. It never asks to wipe data. -->
+    <uses-policies>
+        <force-lock />
+    </uses-policies>
+</device-admin>

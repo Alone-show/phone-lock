@@ -1,0 +1,63 @@
+# 快捷锁屏 · Android 客户端
+
+包名 `io.github.phonelock.android`，只使用本机局域网。协议以 `../protocol/PROTOCOL.md` 为准，
+与电脑端共用 `../protocol/test-vectors.json`。
+
+## 构建与单测
+
+```bash
+cd phone-lock/android
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
+
+- JDK 17，Gradle Wrapper 8.13，AGP 8.13.2，Kotlin 2.2.10，Compose BOM 2025.10.01
+- `compileSdk = 36`，`minSdk = 26`，`targetSdk = 36`
+- 本地 SDK 路径写在 `local.properties`（不纳入版本库）
+- 测试资源直接指向 `../protocol`，没有另存一份 test-vectors 副本
+- debug APK 输出：`app/build/outputs/apk/debug/app-debug.apk`
+
+## Release 构建与签名
+
+仓库根目录的 `scripts/build_apk.sh` 会读取 `PHONELOCK_KEYSTORE_FILE`、`PHONELOCK_KEYSTORE_PASSWORD`、`PHONELOCK_KEY_ALIAS`、`PHONELOCK_KEY_PASSWORD` 环境变量（本地也可放在 `~/.config/phonelock-release/keystore.env`），执行 `assembleRelease`，把签名 APK 复制到 `dist/phonelock-<版本>.apk`，并用 `apksigner` 校验签名。
+
+`PHONELOCK_VERSION` 和 `PHONELOCK_VERSION_CODE` 可以覆盖 versionName/versionCode；默认分别是 `1.0.0` 和 `1`。没有签名配置时 release 构建不会生成可发布的签名 APK，构建脚本会直接报错。
+
+GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secrets 完成同样的构建。
+
+## 结构
+
+- `core/`：帧编解码、字段校验、JDK 标准库密码原语（P-256 ECDH/HKDF/HMAC）、
+  配对与锁屏协议、发现报文解析。
+- `net/`：UDP 广播/组播发现、TCP 53320 监听、配对会话、锁屏事务处理。
+- `data/`：已配对电脑和密钥的私有 SharedPreferences 存储。
+- `controller/`：进程内状态、配对确认状态流、消息提示。
+- `service/`：`specialUse` 前台服务、MulticastLock、开机恢复接收器。
+- `admin/`：设备管理员接收器（只声明 `force-lock`）。
+- `ui/`：Material3 Compose 中文界面（服务开关、本机 IP、设置检查、发现/配对/解除配对、
+  6 位配对码确认弹窗）。
+
+## 安全边界
+
+- 发现报文不作为认证；配对码和 `pair_key` 不写日志。
+- 配对在收到并验证对方 `pair_confirm` 且本地用户明确确认后才保存；拒绝、超时、取消、
+  断线、校验失败都不会保存。重新配对同一电脑时替换旧密钥。
+- 锁屏先验证 `lock_commit` 的 HMAC（常量时间比较），再检查设备管理员和安全锁屏，
+  最后才调用 `lockNow()`。失败状态也带结果 HMAC；MAC 不通过时静默断开。
+- 密钥只写入 App 私有存储；`allowBackup=false` 并排除全部备份/设备迁移域。
+- 不申请设备擦除、解锁或其它远控能力。
+
+## 真机验证记录
+
+2026-12-21 在一台 vivo 手机（Android 17 / API 37，与电脑同一 /20 局域网）上验证：
+
+- APK 安装、启动、Compose 中文界面与检查清单正常显示；
+- 设备管理员授权、安全锁屏检测、通知权限、电池优化白名单、前台服务启动；
+- UDP 53319 发现（电脑能发现手机，手机能发现电脑）与 TCP 53320 连通；
+- 电脑发起的配对：两端显示相同的 6 位码，手机端确认后保存配对；
+- 通过电脑端 CLI 与全局热键各触发一次真实锁屏，手机进入锁屏界面；手机已息屏时再次请求也返回成功。
+
+验证中发现并修复了一个问题：Android 上无参 `MulticastSocket()` 已经绑定到临时端口，
+再 `bind(53319)` 会失败，导致 UDP 发现没有监听；改为 `MulticastSocket(null)` 后正常。
+
+尚未在真机验证：手机主动发起的配对界面、PC 图形界面的配对弹窗实际操作、开机广播恢复、
+长时间息屏后厂商省电策略是否回收服务、配对过程中退到后台/旋转屏幕的交互。

@@ -1,0 +1,30 @@
+"""Shared protocol and application constants."""
+
+from __future__ import annotations
+
+PROTOCOL_VERSION = 1
+
+DISCOVERY_PORT = 53319
+CONTROL_PORT = 53320
+MULTICAST_GROUP = "224.0.0.167"
+
+ANNOUNCE_INTERVAL = 2.0
+PEER_TIMEOUT = 8.0
+
+MAX_FRAME_BYTES = 65536
+MAX_NAME_BYTES = 64
+MAX_DEVICE_ID_CHARS = 64
+NONCE_BYTES = 16
+PAIR_TIMEOUT = 60.0
+PAIR_CONNECT_TIMEOUT = 5.0
+LOCK_TIMEOUT = 5.0
+LOCK_CONNECT_TIMEOUT = 3.0
+
+KIND_PC = "pc"
+KIND_PHONE = "phone"
+
+APP_ID = "io.github.phonelock.PhoneLock"
+APP_NAME = "PhoneLock"
+APP_NAME_ZH = "快捷锁屏"
+
+DEFAULT_HOTKEY = "CTRL+ALT+L"
