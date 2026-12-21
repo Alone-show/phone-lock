@@ -77,7 +77,7 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Windows 1
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/Alone-show/phone-lock/releases) 下载对应版本的电脑端安装包和 `phonelock-<版本>.apk`（下面以 1.0.5 为例）。
+从 [GitHub Releases](https://github.com/Alone-show/phone-lock/releases) 下载对应版本的电脑端安装包和 `phonelock-<版本>.apk`（下面以 1.0.6 为例）。
 
 ### Windows
 
@@ -94,7 +94,7 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Windows 1
 1. 下载 `phonelock_<版本>-1_all.deb`，安装：
 
    ```bash
-   sudo apt install ./phonelock_1.0.5-1_all.deb
+   sudo apt install ./phonelock_1.0.6-1_all.deb
    ```
 
    也可以源码安装（Python 3.11+，不需要 sudo）：
@@ -112,7 +112,7 @@ PhoneLock 是一个局域网直连的双端应用：电脑端运行在 Windows 1
 已装 debug 版需先卸载，签名不同会清除配对：
 
 ```bash
-adb -s <手机序列号> install -r phonelock-1.0.5.apk
+adb -s <手机序列号> install -r phonelock-1.0.6.apk
 ```
 
 手机端界面与协议在 Windows/Linux 电脑间完全一致。
