@@ -51,7 +51,7 @@ GESTURE_MESSAGES: dict[str, str] = {
     "unconfirmed": "下滑请求已发送，但未收到手机确认。请查看手机是否已切换。",
     "unknown_peer": "手机不认识这台电脑，可能已经解除配对。请重新配对。",
     "unsupported_gesture": "手机不支持这个手势，请确认两端都是最新版本。",
-    "accessibility_required": "手机没有开启“指纹兼容模式”的无障碍服务，无法执行下滑。请在手机 App 里开启。",
+    "accessibility_required": "手机没有开启“兼容”的无障碍服务，无法执行下滑。请在手机 App 里开启。",
     "gesture_failed": "手机系统没有执行下滑手势。请确认手机屏幕已点亮且处于短视频界面。",
     "auth_failed": "配对校验失败，请在电脑和手机上重新配对。",
     "malformed": "手机返回了无法识别的响应，无法确认下滑。",

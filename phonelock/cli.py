@@ -187,7 +187,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="在局域网内用电脑锁定已配对的安卓手机。不带子命令时启动托盘应用。",
     )
     parser.add_argument("--tray", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--show", action="store_true", help="启动时打开设置窗口（默认只显示托盘图标）")
+    parser.add_argument("--show", action="store_true", help="启动时打开托盘面板（默认只显示托盘图标）")
     parser.add_argument("--debug", action="store_true", help="把调试日志写到 stderr")
     parser.add_argument("--version", action="version", version=f"PhoneLock {__version__}")
     subcommands = parser.add_subparsers(dest="command")

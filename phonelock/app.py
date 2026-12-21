@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPalette
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QKeySequenceEdit,
@@ -1039,188 +1038,64 @@ class HotkeyDialog(QDialog):
         super().keyPressEvent(event)
 
 
-class TrayPopup(QWidget):
-    """Compact, frameless panel shown when the tray icon is activated."""
+def _card(title: str) -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setObjectName("card")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(10, 8, 10, 8)
+    layout.setSpacing(5)
+    label = QLabel(title)
+    label.setObjectName("cardTitle")
+    layout.addWidget(label)
+    return card, layout
 
-    lock_requested = Signal()
-    edit_hotkey_requested = Signal()
-    edit_gesture_hotkey_requested = Signal()
-    settings_requested = Signal()
-    quit_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(
-            parent,
-            Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setWindowTitle(APP_NAME_ZH)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.last_hidden_at = 0.0
+class DragHeader(QWidget):
+    """Title area that lets a frameless popup move via the compositor or a fallback drag."""
 
-        palette = self.palette()
-        window_color = palette.color(QPalette.ColorRole.Window).name()
-        mid_color = palette.color(QPalette.ColorRole.Mid).name()
-        self._muted_color = mid_color
-        accent = palette.color(QPalette.ColorRole.Highlight)
-        accent_text = palette.color(QPalette.ColorRole.HighlightedText)
-        disabled_color = palette.color(QPalette.ColorRole.Mid).name()
+    def __init__(self, window: MainWindow) -> None:
+        super().__init__(window)
+        self._window = window
+        self._drag_offset = None
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
-        self.card = QFrame(self)
-        self.card.setObjectName("trayCard")
-        self.card.setStyleSheet(
-            f"QFrame#trayCard {{ background-color: {window_color}; "
-            f"border: 1px solid {mid_color}; border-radius: 12px; }}"
-        )
-        shadow = QGraphicsDropShadowEffect(self.card)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 4)
-        shadow.setColor(QColor(0, 0, 0, 110))
-        self.card.setGraphicsEffect(shadow)
-        outer.addWidget(self.card)
-
-        layout = QVBoxLayout(self.card)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
-
-        header = QHBoxLayout()
-        header.setSpacing(6)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         title = QLabel(APP_NAME_ZH)
-        title_font = title.font()
-        title_font.setPointSize(13)
-        title_font.setBold(True)
-        title.setFont(title_font)
-        self.connection_label = QLabel("● 未连接")
-        self.close_button = QPushButton("×")
-        self.close_button.setFlat(True)
-        self.close_button.setFixedSize(22, 22)
-        self.close_button.setToolTip("收起")
-        self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.close_button.setStyleSheet("QPushButton { border: none; padding: 0px; }")
-        self.close_button.clicked.connect(self.hide)
-        header.addWidget(title)
-        header.addStretch(1)
-        header.addWidget(self.connection_label)
-        header.addWidget(self.close_button)
-        layout.addLayout(header)
+        title.setObjectName("appTitle")
+        title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        close_button = QPushButton("×")
+        close_button.setObjectName("closeButton")
+        close_button.setFixedSize(22, 22)
+        close_button.setToolTip("收起")
+        close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_button.clicked.connect(window.hide)
+        layout.addWidget(title)
+        layout.addStretch(1)
+        layout.addWidget(close_button)
 
-        self.target_label = QLabel("尚未选择手机")
-        target_font = self.target_label.font()
-        target_font.setPointSize(15)
-        target_font.setBold(True)
-        self.target_label.setFont(target_font)
-        self.target_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.target_label.setWordWrap(True)
-        layout.addWidget(self.target_label)
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            handle = self._window.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
+            self._drag_offset = event.globalPosition().toPoint() - self._window.pos()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
-        self.detail_label = QLabel("还没有配对手机")
-        self.detail_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail_label.setWordWrap(True)
-        self.detail_label.setStyleSheet(f"color: {mid_color};")
-        layout.addWidget(self.detail_label)
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self._window.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
 
-        self.lock_button = QPushButton("立即锁定手机")
-        self.lock_button.setMinimumHeight(40)
-        self.lock_button.setAutoDefault(False)
-        self.lock_button.setDefault(False)
-        self.lock_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.lock_button.setStyleSheet(
-            f"QPushButton {{ background-color: {accent.name()}; color: {accent_text.name()}; "
-            "border: none; border-radius: 6px; padding: 9px 12px; font-weight: 600; }"
-            f"QPushButton:hover {{ background-color: {accent.lighter(110).name()}; }}"
-            f"QPushButton:disabled {{ background-color: {disabled_color}; color: {mid_color}; }}"
-        )
-        self.lock_button.clicked.connect(self.lock_requested.emit)
-        layout.addWidget(self.lock_button)
-
-        hotkey_row = QHBoxLayout()
-        hotkey_row.setSpacing(6)
-        self.hotkey_label = QLabel("锁屏：…")
-        self.hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.edit_button = QPushButton("修改")
-        self.edit_button.setFlat(True)
-        self.edit_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.edit_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.edit_button.clicked.connect(self.edit_hotkey_requested.emit)
-        hotkey_row.addWidget(self.hotkey_label, 1)
-        hotkey_row.addWidget(self.edit_button)
-        layout.addLayout(hotkey_row)
-
-        gesture_row = QHBoxLayout()
-        gesture_row.setSpacing(6)
-        self.gesture_hotkey_label = QLabel("下滑：…")
-        self.gesture_hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.edit_gesture_button = QPushButton("修改")
-        self.edit_gesture_button.setFlat(True)
-        self.edit_gesture_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.edit_gesture_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.edit_gesture_button.clicked.connect(self.edit_gesture_hotkey_requested.emit)
-        gesture_row.addWidget(self.gesture_hotkey_label, 1)
-        gesture_row.addWidget(self.edit_gesture_button)
-        layout.addLayout(gesture_row)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(6)
-        self.settings_button = QPushButton("更多设置…")
-        self.settings_button.setFlat(True)
-        self.settings_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.settings_button.clicked.connect(self.settings_requested.emit)
-        self.quit_button = QPushButton("退出")
-        self.quit_button.setFlat(True)
-        self.quit_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.quit_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.quit_button.clicked.connect(self.quit_requested.emit)
-        footer.addWidget(self.settings_button)
-        footer.addStretch(1)
-        footer.addWidget(self.quit_button)
-        layout.addLayout(footer)
-
-        self.setFixedWidth(344)
-
-    def update_state(
-        self,
-        *,
-        target_name: str | None,
-        detail: str,
-        online: bool,
-        hotkey_display: str,
-        gesture_hotkey_display: str,
-        can_lock: bool,
-        busy: bool,
-    ) -> None:
-        self.hotkey_label.setText(f"锁屏：{hotkey_display}")
-        self.gesture_hotkey_label.setText(f"下滑：{gesture_hotkey_display}")
-        if target_name:
-            self.target_label.setText(target_name)
-            self.connection_label.setText("● 在线" if online else "● 离线")
-            self.connection_label.setStyleSheet(
-                f"color: {'#2e9e5b' if online else self._muted_color};"
-            )
-            self.detail_label.setText(detail)
-            self.lock_button.setEnabled(can_lock)
-            self.lock_button.setText("正在锁定…" if busy else "立即锁定手机")
-        else:
-            self.target_label.setText("尚未选择手机")
-            self.connection_label.setText("● 未连接")
-            self.connection_label.setStyleSheet(f"color: {self._muted_color};")
-            self.detail_label.setText(detail or "还没有配对手机")
-            self.lock_button.setEnabled(False)
-            self.lock_button.setText("立即锁定手机")
-
-    def event(self, event) -> bool:
-        if event.type() == QEvent.Type.WindowDeactivate and self.isVisible():
-            QTimer.singleShot(0, self.hide)
-        return super().event(event)
-
-    def hideEvent(self, event) -> None:
-        self.last_hidden_at = time.monotonic()
-        super().hideEvent(event)
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -1232,6 +1107,7 @@ class MainWindow(QMainWindow):
         self._signatures: dict[str, object] = {}
         self._pair_dialog: PairDialog | None = None
         self._cleaned = False
+        self._show_paired_card: bool | None = None
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
         self._gesture_hotkey_active = False
@@ -1245,13 +1121,17 @@ class MainWindow(QMainWindow):
         self._hotkey_display = self.input_hotkey.display
         self._gesture_hotkey_display = self.gesture_hotkey.display
 
-        self.setWindowTitle(f"{APP_NAME_ZH} · 设置")
+        self.setWindowTitle(APP_NAME_ZH)
         self.setWindowIcon(app_icon())
-        self.resize(580, 900)
-        self.setMinimumSize(520, 720)
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedWidth(400)
         self._build_ui()
         self._build_tray()
-        self._build_tray_popup()
         self._connect_signals()
 
         self._timer = QTimer(self)
@@ -1262,137 +1142,229 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------------- UI
     def _build_ui(self) -> None:
-        central = QWidget(self)
-        self.setCentralWidget(central)
-        root = QVBoxLayout(central)
-        root.setContentsMargins(20, 18, 20, 16)
-        root.setSpacing(12)
+        outer = QWidget(self)
+        outer.setObjectName("outer")
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(12, 12, 12, 12)
+        outer_layout.setSpacing(0)
 
-        title = QLabel(APP_NAME_ZH)
-        font = title.font()
-        font.setPointSize(20)
-        font.setBold(True)
-        title.setFont(font)
-        root.addWidget(title)
-        subtitle = QLabel("同一局域网内，按电脑快捷键即可锁定手机")
-        subtitle.setStyleSheet("color: palette(mid);")
-        root.addWidget(subtitle)
+        panel = QFrame(outer)
+        panel.setObjectName("panel")
+        shadow = QGraphicsDropShadowEffect(panel)
+        shadow.setBlurRadius(18)
+        shadow.setOffset(0, 3)
+        shadow.setColor(QColor(0, 0, 0, 90))
+        panel.setGraphicsEffect(shadow)
+        outer_layout.addWidget(panel)
 
-        target_frame = QFrame()
-        target_frame.setFrameShape(QFrame.Shape.StyledPanel)
-        target_layout = QVBoxLayout(target_frame)
-        target_layout.setContentsMargins(16, 14, 16, 14)
-        target_layout.setSpacing(6)
+        root = QVBoxLayout(panel)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+
+        root.addWidget(DragHeader(self))
+
+        target_card, target_layout = _card("当前手机")
         self.target_name = QLabel("尚未选择手机")
+        self.target_name.setObjectName("targetName")
         self.target_name.setTextFormat(Qt.TextFormat.PlainText)
-        target_font = self.target_name.font()
-        target_font.setPointSize(14)
-        target_font.setBold(True)
-        self.target_name.setFont(target_font)
-        self.target_status = QLabel("先让手机和电脑完成配对。")
+        self.target_status = QLabel("先完成配对")
+        self.target_status.setObjectName("mutedLabel")
         self.target_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.target_status.setStyleSheet("color: palette(mid);")
         self.target_status.setWordWrap(True)
-        self.lock_button = QPushButton("立即锁定手机")
-        self.lock_button.setObjectName("lockButton")
-        self.lock_button.setMinimumHeight(48)
-        self.lock_button.setStyleSheet("QPushButton#lockButton { font-size: 15px; font-weight: 600; padding: 8px 16px; }")
+        self.lock_button = QPushButton("立即锁屏")
+        self.lock_button.setObjectName("primaryButton")
+        self.lock_button.setMinimumHeight(36)
         self.lock_button.clicked.connect(self.controller.lock_active)
+        self.swipe_button = QPushButton("下滑短视频")
+        self.swipe_button.setObjectName("secondaryButton")
+        self.swipe_button.setMinimumHeight(36)
+        self.swipe_button.clicked.connect(self.controller.gesture_active)
         target_layout.addWidget(self.target_name)
-        target_layout.addWidget(self.target_status)
-        target_layout.addSpacing(4)
-        target_layout.addWidget(self.lock_button)
-        root.addWidget(target_frame)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(6)
+        status_row.addWidget(self.target_status, 1)
+        self.unpair_active_button = QPushButton("解除")
+        self.unpair_active_button.setObjectName("linkButton")
+        self.unpair_active_button.setToolTip("解除当前配对")
+        self.unpair_active_button.clicked.connect(self._unpair_active)
+        status_row.addWidget(self.unpair_active_button)
+        target_layout.addLayout(status_row)
+        actions = QHBoxLayout()
+        actions.setSpacing(6)
+        actions.addWidget(self.lock_button)
+        actions.addWidget(self.swipe_button)
+        target_layout.addLayout(actions)
+        root.addWidget(target_card)
 
-        paired_group = QGroupBox("已配对手机")
-        paired_layout = QVBoxLayout(paired_group)
-        paired_layout.setSpacing(8)
+        paired_card, paired_layout = _card("已配对")
+        self.paired_card = paired_card
         self.paired_list = QListWidget()
+        self.paired_list.setObjectName("compactList")
         self.paired_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.paired_list.setMinimumHeight(80)
-        self.paired_list.setMaximumHeight(120)
+        self.paired_list.setMinimumHeight(28)
+        self.paired_list.setMaximumHeight(56)
         self.paired_list.itemSelectionChanged.connect(self._update_buttons)
         paired_layout.addWidget(self.paired_list)
         paired_buttons = QHBoxLayout()
-        self.set_active_button = QPushButton("设为当前目标")
-        self.unpair_button = QPushButton("解除配对")
+        paired_buttons.setSpacing(6)
+        self.set_active_button = QPushButton("设为当前")
+        self.unpair_button = QPushButton("解除")
         self.set_active_button.clicked.connect(self._set_selected_active)
         self.unpair_button.clicked.connect(self._unpair_selected)
         paired_buttons.addWidget(self.set_active_button)
         paired_buttons.addWidget(self.unpair_button)
         paired_buttons.addStretch(1)
         paired_layout.addLayout(paired_buttons)
-        root.addWidget(paired_group)
+        root.addWidget(paired_card)
 
-        nearby_group = QGroupBox("附近的手机")
-        nearby_layout = QVBoxLayout(nearby_group)
-        nearby_layout.setSpacing(8)
+        nearby_card, nearby_layout = _card("附近")
+        self.nearby_card = nearby_card
         self.nearby_list = QListWidget()
+        self.nearby_list.setObjectName("compactList")
         self.nearby_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.nearby_list.setMinimumHeight(80)
-        self.nearby_list.setMaximumHeight(120)
+        self.nearby_list.setMinimumHeight(28)
+        self.nearby_list.setMaximumHeight(56)
         self.nearby_list.itemSelectionChanged.connect(self._update_buttons)
         self.nearby_list.itemDoubleClicked.connect(lambda _item: self._pair_selected())
         nearby_layout.addWidget(self.nearby_list)
         nearby_buttons = QHBoxLayout()
-        self.pair_button = QPushButton("配对选中的手机")
-        self.manual_button = QPushButton("手动输入 IP…")
+        nearby_buttons.setSpacing(6)
+        self.pair_button = QPushButton("配对")
+        self.manual_button = QPushButton("手动 IP…")
         self.pair_button.clicked.connect(self._pair_selected)
         self.manual_button.clicked.connect(self._manual_pair)
         nearby_buttons.addWidget(self.pair_button)
         nearby_buttons.addWidget(self.manual_button)
         nearby_buttons.addStretch(1)
         nearby_layout.addLayout(nearby_buttons)
-        root.addWidget(nearby_group)
+        root.addWidget(nearby_card)
 
-        hotkey_group = QGroupBox("全局快捷键")
-        hotkey_layout = QVBoxLayout(hotkey_group)
-        hotkey_layout.setSpacing(6)
-        self.hotkey_label = QLabel("正在准备全局快捷键…")
+        hotkey_card, hotkey_layout = _card("快捷键")
+        self.hotkey_label = QLabel("正在注册锁屏快捷键…")
         self.hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
         self.hotkey_label.setWordWrap(True)
         self.hotkey_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.edit_hotkey_button = QPushButton("修改快捷键…")
+        self.edit_hotkey_button = QPushButton("修改")
+        self.edit_hotkey_button.setToolTip("修改锁屏快捷键")
         self.edit_hotkey_button.clicked.connect(self.edit_hotkey)
-        self.retry_hotkey_button = QPushButton("重新注册")
+        self.retry_hotkey_button = QPushButton("重试")
+        self.retry_hotkey_button.setToolTip("重新注册快捷键")
         self.retry_hotkey_button.clicked.connect(self._retry_hotkey)
-        self.shortcut_settings_button = QPushButton("打开快捷键设置")
+        self.shortcut_settings_button = QPushButton("KDE 设置")
+        self.shortcut_settings_button.setToolTip("打开 KDE 快捷键设置")
         self.shortcut_settings_button.clicked.connect(self._open_shortcut_settings)
-        hotkey_layout.addWidget(self.hotkey_label)
-        hotkey_buttons = QHBoxLayout()
-        hotkey_buttons.setSpacing(8)
-        hotkey_buttons.addWidget(self.edit_hotkey_button)
-        hotkey_buttons.addWidget(self.retry_hotkey_button)
-        hotkey_buttons.addWidget(self.shortcut_settings_button)
-        hotkey_buttons.addStretch(1)
-        hotkey_layout.addLayout(hotkey_buttons)
-        self.gesture_hotkey_label = QLabel("正在准备下滑快捷键…")
+        lock_row = QHBoxLayout()
+        lock_row.setSpacing(6)
+        lock_row.addWidget(self.hotkey_label, 1)
+        lock_row.addWidget(self.edit_hotkey_button)
+        hotkey_layout.addLayout(lock_row)
+        lock_aux = QHBoxLayout()
+        lock_aux.setSpacing(6)
+        lock_aux.addWidget(self.retry_hotkey_button)
+        lock_aux.addWidget(self.shortcut_settings_button)
+        lock_aux.addStretch(1)
+        hotkey_layout.addLayout(lock_aux)
+        self.gesture_hotkey_label = QLabel("正在注册下滑快捷键…")
         self.gesture_hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
         self.gesture_hotkey_label.setWordWrap(True)
         self.gesture_hotkey_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
-        self.edit_gesture_hotkey_button = QPushButton("修改下滑快捷键…")
+        self.edit_gesture_hotkey_button = QPushButton("修改")
+        self.edit_gesture_hotkey_button.setToolTip("修改下滑快捷键")
         self.edit_gesture_hotkey_button.clicked.connect(self.edit_gesture_hotkey)
-        hotkey_layout.addWidget(self.gesture_hotkey_label)
-        gesture_buttons = QHBoxLayout()
-        gesture_buttons.setSpacing(8)
-        gesture_buttons.addWidget(self.edit_gesture_hotkey_button)
-        gesture_buttons.addStretch(1)
-        hotkey_layout.addLayout(gesture_buttons)
-        root.addWidget(hotkey_group)
+        gesture_row = QHBoxLayout()
+        gesture_row.setSpacing(6)
+        gesture_row.addWidget(self.gesture_hotkey_label, 1)
+        gesture_row.addWidget(self.edit_gesture_hotkey_button)
+        hotkey_layout.addLayout(gesture_row)
+        root.addWidget(hotkey_card)
 
         self.result_label = QLabel("")
+        self.result_label.setObjectName("mutedLabel")
         self.result_label.setTextFormat(Qt.TextFormat.PlainText)
         self.result_label.setWordWrap(True)
         self.result_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(self.result_label)
 
-        hint = QLabel("关闭窗口后应用仍在托盘运行，快捷键保持有效；从托盘菜单选择“退出”才会完全结束。")
-        hint.setStyleSheet("color: palette(mid);")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
-        root.addStretch(1)
+        outer.setStyleSheet(
+            """
+            QWidget#outer { background: transparent; }
+            QFrame#panel {
+                background: #F6F7FB;
+                border: 1px solid #DDE3EE;
+                border-radius: 16px;
+            }
+            QFrame#card {
+                background: #FFFFFF;
+                border: 1px solid #E5EAF3;
+                border-radius: 14px;
+            }
+            QLabel { color: #171C24; }
+            QLabel#appTitle { color: #1F4B99; font-size: 18px; font-weight: 700; }
+            QLabel#cardTitle { color: #171C24; font-size: 13px; font-weight: 600; }
+            QLabel#targetName { color: #171C24; font-size: 15px; font-weight: 600; }
+            QLabel#mutedLabel { color: #4A5567; font-size: 11px; }
+            QPushButton {
+                background: #FFFFFF;
+                color: #1F4B99;
+                border: 1px solid #C8D4EA;
+                border-radius: 8px;
+                padding: 5px 10px;
+                font-size: 12px;
+            }
+            QPushButton:hover { background: #EEF3FF; }
+            QPushButton:disabled {
+                color: #9AA5B8;
+                border-color: #E3E8F2;
+                background: #F7F9FD;
+            }
+            QPushButton#primaryButton {
+                background: #1F4B99;
+                color: #FFFFFF;
+                border: none;
+                font-size: 13px;
+                font-weight: 600;
+                padding: 7px 12px;
+            }
+            QPushButton#primaryButton:hover { background: #2A5DB8; }
+            QPushButton#primaryButton:disabled { background: #C9D4E8; color: #F7F9FD; }
+            QPushButton#secondaryButton {
+                background: #FFFFFF;
+                color: #1F4B99;
+                border: 1px solid #B8C6E3;
+                font-size: 13px;
+                font-weight: 600;
+                padding: 7px 12px;
+            }
+            QPushButton#linkButton {
+                background: transparent;
+                border: none;
+                color: #1F4B99;
+                padding: 2px 4px;
+                font-size: 11px;
+            }
+            QPushButton#linkButton:hover { background: #EEF3FF; }
+            QPushButton#closeButton {
+                background: transparent;
+                border: none;
+                color: #4A5567;
+                font-size: 16px;
+                padding: 0;
+            }
+            QListWidget#compactList {
+                border: none;
+                background: transparent;
+                outline: none;
+                font-size: 12px;
+                color: #171C24;
+            }
+            QListWidget#compactList::item { padding: 4px 6px; border-radius: 6px; color: #171C24; }
+            QListWidget#compactList::item:selected { background: #DCE6FF; color: #0A1F44; }
+            QListWidget#compactList::item:disabled { color: #8B95A7; }
+            """
+        )
+        self.setCentralWidget(outer)
 
     def _build_tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -1404,22 +1376,16 @@ class MainWindow(QMainWindow):
         gesture_action = QAction("下滑短视频", self)
         target_menu = QMenu("切换目标手机", self)
         target_menu.aboutToShow.connect(self._populate_target_menu)
-        edit_hotkey_action = QAction("修改快捷键…", self)
-        edit_gesture_action = QAction("修改下滑快捷键…", self)
-        show_action = QAction("打开设置…", self)
+        show_action = QAction("打开面板…", self)
         quit_action = QAction("退出", self)
         lock_action.triggered.connect(self.controller.lock_active)
         gesture_action.triggered.connect(self.controller.gesture_active)
-        edit_hotkey_action.triggered.connect(self.edit_hotkey)
-        edit_gesture_action.triggered.connect(self.edit_gesture_hotkey)
         show_action.triggered.connect(self.show_window)
         quit_action.triggered.connect(self._quit)
         menu.addAction(lock_action)
         menu.addAction(gesture_action)
         menu.addMenu(target_menu)
         menu.addSeparator()
-        menu.addAction(edit_hotkey_action)
-        menu.addAction(edit_gesture_action)
         menu.addAction(show_action)
         menu.addSeparator()
         menu.addAction(quit_action)
@@ -1431,36 +1397,6 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setQuitOnLastWindowClosed(False)
-
-    def _build_tray_popup(self) -> None:
-        self.tray_popup = TrayPopup()
-        self.tray_popup.lock_requested.connect(self._tray_popup_lock)
-        self.tray_popup.edit_hotkey_requested.connect(self._tray_popup_edit_hotkey)
-        self.tray_popup.edit_gesture_hotkey_requested.connect(
-            self._tray_popup_edit_gesture_hotkey
-        )
-        self.tray_popup.settings_requested.connect(self._tray_popup_open_settings)
-        self.tray_popup.quit_requested.connect(self._tray_popup_quit)
-
-    def _tray_popup_lock(self) -> None:
-        self.tray_popup.hide()
-        self.controller.lock_active()
-
-    def _tray_popup_edit_hotkey(self) -> None:
-        self.tray_popup.hide()
-        self.edit_hotkey()
-
-    def _tray_popup_edit_gesture_hotkey(self) -> None:
-        self.tray_popup.hide()
-        self.edit_gesture_hotkey()
-
-    def _tray_popup_open_settings(self) -> None:
-        self.tray_popup.hide()
-        self.show_window()
-
-    def _tray_popup_quit(self) -> None:
-        self.tray_popup.hide()
-        self._quit()
 
     def _populate_target_menu(self) -> None:
         self.target_menu.clear()
@@ -1501,42 +1437,46 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------------- utilities
     def show_window(self) -> None:
-        self.tray_popup.hide()
+        self.adjustSize()
+        self._position_popup()
         self.show()
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.raise_()
         self.activateWindow()
 
-    def _tray_activated(self, reason) -> None:
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self.show_tray_panel()
-
-    def show_tray_panel(self) -> None:
-        if self.tray is None:
-            self.show_window()
-            return
-        if self.tray_popup.isVisible():
-            self.tray_popup.hide()
-            return
-        if time.monotonic() - self.tray_popup.last_hidden_at < 0.25:
-            return
-        self._refresh()
-        self._position_tray_popup()
-        self.tray_popup.show()
-        self.tray_popup.raise_()
-        self.tray_popup.activateWindow()
-        self.tray_popup.setFocus()
-
-    def _position_tray_popup(self) -> None:
+    def _position_popup(self) -> None:
         screen = QApplication.primaryScreen()
         if screen is None:
             return
-        self.tray_popup.adjustSize()
         available = screen.availableGeometry()
         margin = 10
-        x = available.x() + available.width() - self.tray_popup.width() - margin
-        y = available.y() + available.height() - self.tray_popup.height() - margin
-        self.tray_popup.move(x, y)
+        x = available.x() + available.width() - self.width() - margin
+        y = available.y() + available.height() - self.height() - margin
+        if self.tray is not None:
+            tray_geometry = self.tray.geometry()
+            if tray_geometry.isValid():
+                x = tray_geometry.center().x() - self.width() // 2
+                y = tray_geometry.top() - self.height() - margin
+                x = min(max(x, available.left()), available.right() - self.width())
+                y = max(y, available.top())
+        self.move(x, y)
+
+    def event(self, event) -> bool:
+        if event.type() == QEvent.Type.WindowDeactivate and self.isVisible():
+            QTimer.singleShot(0, self._hide_if_inactive)
+        return super().event(event)
+
+    def _hide_if_inactive(self) -> None:
+        if (
+            self.isVisible()
+            and QApplication.activeModalWidget() is None
+            and not self.isActiveWindow()
+        ):
+            self.hide()
+
+    def _tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_window()
 
     def _selected_id(self, widget: QListWidget) -> str | None:
         item = widget.currentItem()
@@ -1593,7 +1533,7 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.ItemDataRole.UserRole, peer.device_id)
                 self.nearby_list.addItem(item)
             if not snapshot.nearby:
-                placeholder = QListWidgetItem("未发现手机（请确认手机 App 已打开并开启“允许局域网控制”）")
+                placeholder = QListWidgetItem("未发现手机")
                 placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.nearby_list.addItem(placeholder)
             elif selected:
@@ -1609,15 +1549,20 @@ class MainWindow(QMainWindow):
             self._signatures["target"] = target_sig
             if snapshot.active is None:
                 self.target_name.setText("尚未选择手机")
-                self.target_status.setText("先让手机和电脑完成配对。")
+                self.target_status.setText("先完成配对")
             else:
                 view = snapshot.active
                 self.target_name.setText(view.peer.name)
                 if view.online and view.host and view.port:
-                    self.target_status.setText(f"在线 · {view.host}:{view.port} · 按快捷键或按钮即可锁屏")
+                    self.target_status.setText(f"在线 · {view.host}:{view.port}")
                 else:
-                    self.target_status.setText("当前离线；打开手机 App 并保持同一 Wi-Fi 后会自动恢复。")
-        self._update_tray_popup(snapshot)
+                    self.target_status.setText("离线")
+        show_paired_card = len(snapshot.paired) > 1
+        if show_paired_card != self._show_paired_card:
+            self._show_paired_card = show_paired_card
+            self.paired_card.setVisible(show_paired_card)
+            if self.isVisible():
+                self.adjustSize()
         if self.tray is not None:
             active_name = snapshot.active.peer.name if snapshot.active is not None else "未选择手机"
             self.tray.setToolTip(
@@ -1625,36 +1570,6 @@ class MainWindow(QMainWindow):
                 f" / 下滑 {self._gesture_hotkey_display}"
             )
         self._update_buttons()
-
-    def _update_tray_popup(self, snapshot: UiSnapshot) -> None:
-        if snapshot.active is None:
-            self.tray_popup.update_state(
-                target_name=None,
-                detail="还没有配对手机",
-                online=False,
-                hotkey_display=self._hotkey_display,
-                gesture_hotkey_display=self._gesture_hotkey_display,
-                can_lock=False,
-                busy=self.controller.lock_busy,
-            )
-            return
-        view = snapshot.active
-        online = bool(view.online)
-        if online and view.host and view.port:
-            detail = f"{view.host}:{view.port}"
-        elif online:
-            detail = "在线"
-        else:
-            detail = "离线；打开手机 App 后自动恢复"
-        self.tray_popup.update_state(
-            target_name=view.peer.name,
-            detail=detail,
-            online=online,
-            hotkey_display=self._hotkey_display,
-            gesture_hotkey_display=self._gesture_hotkey_display,
-            can_lock=not self.controller.lock_busy,
-            busy=self.controller.lock_busy,
-        )
 
     @staticmethod
     def _reselect(widget: QListWidget, device_id: str) -> None:
@@ -1669,6 +1584,10 @@ class MainWindow(QMainWindow):
             return
         snapshot = self._snapshot
         self.lock_button.setEnabled(snapshot is not None and snapshot.active is not None and not self.controller.lock_busy)
+        self.swipe_button.setEnabled(
+            snapshot is not None and snapshot.active is not None and not self.controller.gesture_busy
+        )
+        self.unpair_active_button.setEnabled(snapshot is not None and snapshot.active is not None)
         paired_selected = self._selected_id(self.paired_list) is not None
         self.set_active_button.setEnabled(paired_selected and not self.controller.pair_busy)
         self.unpair_button.setEnabled(paired_selected)
@@ -1702,6 +1621,26 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.controller.unpair(device_id)
+        self.result_label.setText(f"已解除与「{peer.name}」的配对。")
+        self._refresh()
+
+    def _unpair_active(self) -> None:
+        phone_id = self.controller.config.active_phone_id
+        if phone_id is None:
+            return
+        peer = self.controller.trust.get(phone_id)
+        if peer is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "解除配对",
+            f"解除与「{peer.name}」的配对？\n删除后需要重新配对才能用它锁屏。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.controller.unpair(phone_id)
         self.result_label.setText(f"已解除与「{peer.name}」的配对。")
         self._refresh()
 
@@ -1810,9 +1749,8 @@ class MainWindow(QMainWindow):
         self._hotkey_display = self.input_hotkey.display
         self._hotkey_hint_timer.stop()
         log.info("global hotkey uses evdev listener (%s)", self.input_hotkey.display)
-        self.hotkey_label.setText(
-            f"锁屏快捷键：{self.input_hotkey.display}（系统键盘监听，无需 KDE 配置）。"
-        )
+        self.hotkey_label.setText(f"锁屏：{self.input_hotkey.display}")
+        self.hotkey_label.setToolTip("系统键盘监听")
         self.edit_hotkey_button.setVisible(True)
         self.retry_hotkey_button.setVisible(False)
         self.shortcut_settings_button.setVisible(False)
@@ -1821,20 +1759,21 @@ class MainWindow(QMainWindow):
     def _try_start_gesture_hotkey(self) -> bool:
         if not self.controller.config.input_hotkey_enabled:
             self._gesture_hotkey_active = False
-            self.gesture_hotkey_label.setText("下滑快捷键：不可用（未启用系统键盘监听）。")
+            self.gesture_hotkey_label.setText("下滑：不可用")
+            self.gesture_hotkey_label.setToolTip("未启用系统键盘监听")
             return False
         ok, message = self.gesture_hotkey.start()
         if not ok:
             self._gesture_hotkey_active = False
             log.info("evdev swipe hotkey unavailable: %s", message)
-            self.gesture_hotkey_label.setText(f"下滑快捷键：不可用（{message}）。")
+            self.gesture_hotkey_label.setText("下滑：不可用")
+            self.gesture_hotkey_label.setToolTip(message)
             return False
         self._gesture_hotkey_active = True
         self._gesture_hotkey_display = self.gesture_hotkey.display
         log.info("swipe hotkey uses evdev listener (%s)", self.gesture_hotkey.display)
-        self.gesture_hotkey_label.setText(
-            f"下滑快捷键：{self.gesture_hotkey.display}（系统键盘监听，手指上滑切到下一个短视频）。"
-        )
+        self.gesture_hotkey_label.setText(f"下滑：{self.gesture_hotkey.display}")
+        self.gesture_hotkey_label.setToolTip("系统键盘监听，上滑切到下一个短视频")
         return True
 
     def _on_hotkey_status(self, state: str, trigger: str, detail: str) -> None:
@@ -1849,15 +1788,15 @@ class MainWindow(QMainWindow):
         self._last_hotkey_state = state
         self._hotkey_hint_timer.stop()
         if state == "starting":
-            self.hotkey_label.setText(
-                "正在向 KDE 请求锁屏快捷键…如果桌面弹出确认窗口，请点确认/允许。"
-            )
+            self.hotkey_label.setText("锁屏：正在注册…")
+            self.hotkey_label.setToolTip("如果桌面弹出确认窗口，请点确认/允许。")
             self.retry_hotkey_button.setEnabled(False)
             self._hotkey_hint_timer.start()
         elif state == "bound":
             shown = trigger or "系统未分配键位"
             self._hotkey_display = shown
-            self.hotkey_label.setText(f"锁屏快捷键：{shown}。可在 KDE“系统设置 → 键盘 → 快捷键”里修改。")
+            self.hotkey_label.setText(f"锁屏：{shown}")
+            self.hotkey_label.setToolTip("KDE 全局快捷键，可在系统设置中修改")
             self.retry_hotkey_button.setEnabled(True)
         else:
             fallback = _fallback_command()
@@ -1869,7 +1808,8 @@ class MainWindow(QMainWindow):
             if detail:
                 text += f"\n（{detail}）"
             text += "\n如果你已经通过“打开快捷键设置”手动绑定了命令快捷键，这里可以忽略。"
-            self.hotkey_label.setText(text)
+            self.hotkey_label.setText("锁屏：注册失败")
+            self.hotkey_label.setToolTip(text)
             self.retry_hotkey_button.setEnabled(True)
         self._update_buttons()
 
@@ -1877,7 +1817,8 @@ class MainWindow(QMainWindow):
         if self._last_hotkey_state != "starting":
             return
         fallback = _fallback_command()
-        self.hotkey_label.setText(
+        self.hotkey_label.setText("锁屏：等待 KDE 确认")
+        self.hotkey_label.setToolTip(
             "暂时没有收到 KDE 的确认结果。如果桌面没有弹出确认窗口，可以直接手动绑定："
             "点击“打开快捷键设置”→“添加”→“命令或脚本”，命令填 "
             f"{fallback} lock，再绑定 {self._hotkey_display}。绑定好后即使这里仍显示等待/失败，快捷键也已经可用。"
@@ -1887,13 +1828,10 @@ class MainWindow(QMainWindow):
         fallback = _fallback_command()
         if open_shortcut_settings():
             self.result_label.setText(
-                f"已打开 KDE 快捷键设置。请添加“命令或脚本”：{fallback} lock，并绑定 {self._hotkey_display}。"
+                f"已打开 KDE 快捷键设置；命令：{fallback} lock"
             )
         else:
-            self.result_label.setText(
-                "没能自动打开系统设置，请手动打开“系统设置 → 键盘 → 快捷键”，"
-                f"添加命令或脚本：{fallback} lock。"
-            )
+            self.result_label.setText(f"请手动打开 KDE 快捷键设置；命令：{fallback} lock")
 
     def _retry_hotkey(self) -> None:
         lock_ok = self._try_start_input_hotkey()
@@ -1926,7 +1864,7 @@ class MainWindow(QMainWindow):
         self._gesture_hotkey_active = False
         self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
-        self.hotkey_label.setText(f"正在修改锁屏快捷键（当前 {self._hotkey_display}）…")
+        self.hotkey_label.setText("正在修改锁屏快捷键…")
 
         dialog = HotkeyDialog(old_text, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
@@ -1961,9 +1899,7 @@ class MainWindow(QMainWindow):
         self._gesture_hotkey_active = False
         self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
-        self.gesture_hotkey_label.setText(
-            f"正在修改下滑快捷键（当前 {self._gesture_hotkey_display}）…"
-        )
+        self.gesture_hotkey_label.setText("正在修改下滑快捷键…")
 
         dialog = HotkeyDialog(old_text, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
@@ -1997,7 +1933,6 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _quit(self) -> None:
-        self.tray_popup.hide()
         app = QApplication.instance()
         if app is not None:
             app.quit()
@@ -2019,7 +1954,6 @@ class MainWindow(QMainWindow):
         self.controller.stop()
         if self.tray is not None:
             self.tray.hide()
-        self.tray_popup.hide()
 
 
 def _install_single_instance(window: MainWindow) -> tuple[QLocalServer | None, bool]:
@@ -2094,7 +2028,7 @@ def run_gui(*, show_window: bool = False, debug: bool = False) -> int:
     app.aboutToQuit.connect(window.cleanup)
     window.start_hotkeys()
     # A tray application normally starts silently. The first run (or a state
-    # with no paired phone yet) opens the settings window so pairing is easy to
+    # with no paired phone yet) opens the main window so pairing is easy to
     # find; explicit `--show` always opens it.
     should_show = show_window or window.tray is None or not trust.peers()
     if should_show:

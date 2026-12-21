@@ -146,7 +146,7 @@ confirm_mac = HMAC-SHA256(pair_key, "phonelock/v1/confirm" || lp(SHA-256(T)))
        "phonelock/v1/gesture" || lp(pc_id) || lp(phone_id) ||
        lp(request_id) || lp(nonce) || lp(gesture))
    ```
-4. 手机常量时间验证 `tag`。不通过就关闭连接，不执行手势，也不返回带签名的结果。通过后检查可选的“指纹兼容模式”无障碍服务：
+4. 手机常量时间验证 `tag`。不通过就关闭连接，不执行手势，也不返回带签名的结果。通过后检查可选的“兼容”无障碍服务：
    - 服务未连接：`accessibility_required`；
    - 已连接但系统没有完成手势：`gesture_failed`；
    - 手势完成：`swiped`。

@@ -46,9 +46,9 @@ GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secre
 
 `BootReceiver` 在 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED` 和 `USER_UNLOCKED` 时，如果用户之前开启过锁屏服务，会尝试恢复 `LockForegroundService`；不会自动弹出 App 界面。部分 vivo/OPPO/小米机型还需要在系统设置里手动允许“自启动/后台高耗电”，否则系统会拦截开机广播或后台启动；应用更新后如果后台拉起被限制，打开一次 App 即可恢复服务。
 
-## 指纹兼容模式
+## 兼容
 
-默认锁屏路径是 `DevicePolicyManager.lockNow()`，Android 会要求下一次使用强认证（PIN/图案/密码）解锁。可选的“指纹兼容模式”在用户开启“快捷锁屏”无障碍服务后，优先调用 `AccessibilityService.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)` 模拟按电源键；服务不可用时回退到 `lockNow()`。
+默认锁屏路径是 `DevicePolicyManager.lockNow()`，Android 会要求下一次使用强认证（PIN/图案/密码）解锁。可选的“兼容”在用户开启“快捷锁屏”无障碍服务后，优先调用 `AccessibilityService.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)` 模拟按电源键；服务不可用时回退到 `lockNow()`。
 
 无障碍服务配置声明 `canRetrieveWindowContent="false"`、`canPerformGestures="true"`，只接收窗口状态变化事件但不处理，不读取屏幕内容。Android 13+ 侧载应用可能需要在“应用信息”里允许“受限设置”后才能开启无障碍服务。
 
@@ -76,7 +76,7 @@ GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secre
 - 电脑发起的配对：两端显示相同的 6 位码，手机端确认后保存配对；
 - 通过电脑端 CLI 与全局热键各触发一次真实锁屏，手机进入锁屏界面；手机已息屏时再次请求也返回成功。
 - 手机端在线状态和通知：电脑端运行时显示“已连接电脑”，电脑端退出后显示“未连接电脑”；重新启动电脑端后恢复。
-- 指纹兼容模式：开启无障碍服务后，电脑发起锁屏，手机可用指纹解锁（vivo Android 17 实测）。
+- 兼容：开启无障碍服务后，电脑发起锁屏，手机可用指纹解锁（vivo Android 17 实测）。
 - 短视频下滑：电脑端 CLI 和全局快捷键触发，手机在短视频界面切到下一个视频（vivo Android 17 实测）。
 
 验证中发现并修复了一个问题：Android 上无参 `MulticastSocket()` 已经绑定到临时端口，

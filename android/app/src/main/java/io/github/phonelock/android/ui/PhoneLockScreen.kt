@@ -116,7 +116,7 @@ fun PhoneLockScreen(controller: AppController) {
     val nearby by controller.nearby.collectAsStateWithLifecycle()
     val running by controller.serviceRunning.collectAsStateWithLifecycle()
     val message by controller.message.collectAsStateWithLifecycle()
-    val fingerprintMode by controller.fingerprintMode.collectAsStateWithLifecycle()
+    val compatibilityMode by controller.fingerprintMode.collectAsStateWithLifecycle()
 
     val accessibility by produceState(initialValue = LockAccessibility.state(context)) {
         while (true) {
@@ -212,7 +212,7 @@ fun PhoneLockScreen(controller: AppController) {
     val onAccessibilityFix: () -> Unit = {
         openSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
-    val onFingerprintToggle: (Boolean) -> Unit = { enable ->
+    val onCompatibilityToggle: (Boolean) -> Unit = { enable ->
         controller.setFingerprintMode(enable)
         if (enable && !accessibility.enabled) {
             onAccessibilityFix()
@@ -232,8 +232,8 @@ fun PhoneLockScreen(controller: AppController) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item { Header() }
             item {
@@ -246,21 +246,23 @@ fun PhoneLockScreen(controller: AppController) {
                 )
             }
             item {
-                FingerprintCard(
-                    enabled = fingerprintMode,
+                CompatibilityCard(
+                    enabled = compatibilityMode,
                     accessibility = accessibility,
-                    onToggle = onFingerprintToggle,
+                    onToggle = onCompatibilityToggle,
                     onOpenSettings = onAccessibilityFix,
                 )
             }
-            item {
-                ChecklistCard(
-                    checklist = checklist,
-                    onNotificationFix = onNotificationFix,
-                    onAdminFix = onAdminFix,
-                    onSecureFix = onSecureFix,
-                    onBatteryFix = onBatteryFix,
-                )
+            if (!checklist.allDone) {
+                item {
+                    ChecklistCard(
+                        checklist = checklist,
+                        onNotificationFix = onNotificationFix,
+                        onAdminFix = onAdminFix,
+                        onSecureFix = onSecureFix,
+                        onBatteryFix = onBatteryFix,
+                    )
+                }
             }
             item {
                 NearbyCard(
@@ -277,7 +279,6 @@ fun PhoneLockScreen(controller: AppController) {
                     onUnpair = { controller.unpair(it) },
                 )
             }
-            item { SecurityNote() }
         }
     }
 
@@ -292,17 +293,12 @@ fun PhoneLockScreen(controller: AppController) {
 
 @Composable
 private fun Header() {
-    Column(modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)) {
+    Column(modifier = Modifier.padding(top = 2.dp)) {
         Text(
             text = "快捷锁屏",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = "让已配对的电脑，在同一局域网内快速锁定这台手机。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -315,13 +311,13 @@ private fun SectionCard(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = title,
@@ -357,27 +353,17 @@ private fun ServiceCard(
                     fontWeight = FontWeight.Medium,
                     color = if (running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = if (running) "正在等待已配对电脑的锁屏请求" else "开启后才能发现附近电脑并接收锁屏请求",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             Switch(checked = running, onCheckedChange = onToggle)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         Text(
-            text = "本机 IP：${if (localIps.isEmpty()) "未检测到局域网地址（请连接 Wi-Fi）" else localIps.joinToString("、")}",
+            text = "IP：${if (localIps.isEmpty()) "未连接 Wi-Fi" else localIps.joinToString("、")}",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            text = "监听端口：TCP 53320 · UDP 53319（组播 224.0.0.167）",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
             text = when {
-                !running -> "已配对电脑：服务未开启，无法检测在线状态"
+                !running -> "已配对电脑：服务未开启"
                 pairedCount == 0 -> "已配对电脑：无"
                 else -> "已配对电脑：$onlinePairedCount / $pairedCount 台在线"
             },
@@ -389,32 +375,24 @@ private fun ServiceCard(
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
         )
-        Text(
-            text = "服务开启后，重启手机时会自动恢复；如果系统拦截，请在“自启动/后台管理”里允许本应用。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
 @Composable
-private fun FingerprintCard(
+private fun CompatibilityCard(
     enabled: Boolean,
     accessibility: LockAccessibility.State,
     onToggle: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    SectionCard(
-        title = "指纹兼容模式",
-        subtitle = "可选：用无障碍锁屏动作模拟按电源键，远程锁屏后可能仍可用指纹解锁；不可用时自动回退到设备管理员。本服务不读取屏幕内容。",
-    ) {
+    SectionCard(title = "兼容") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        accessibility.enabled && accessibility.connected -> "无障碍服务已连接"
-                        accessibility.enabled -> "无障碍服务已开启，等待连接"
-                        else -> "无障碍服务未开启"
+                        accessibility.enabled && accessibility.connected -> "无障碍已连接"
+                        accessibility.enabled -> "无障碍等待连接"
+                        else -> "无障碍未开启"
                     },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
@@ -424,15 +402,6 @@ private fun FingerprintCard(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
-                Text(
-                    text = when {
-                        !enabled -> "未启用：使用设备管理员锁屏"
-                        accessibility.connected -> "已启用：电脑锁屏请求优先走无障碍"
-                        else -> "已开启但无障碍服务未连接，仍使用设备管理员"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             Switch(checked = enabled, onCheckedChange = onToggle)
         }
@@ -440,13 +409,8 @@ private fun FingerprintCard(
             onClick = onOpenSettings,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         ) {
-            Text(if (accessibility.enabled) "打开无障碍设置" else "去开启无障碍服务")
+            Text("无障碍设置")
         }
-        Text(
-            text = "如果无障碍开关是灰色的，请先在系统“应用信息”里允许“受限设置”。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -458,21 +422,9 @@ private fun ChecklistCard(
     onSecureFix: () -> Unit,
     onBatteryFix: () -> Unit,
 ) {
-    SectionCard(
-        title = "首次设置检查",
-        subtitle = if (checklist.allDone) {
-            "全部已完成，锁屏请求可以正常生效。"
-        } else {
-            "请完成以下设置，避免锁屏请求被系统拦截。"
-        },
-    ) {
+    SectionCard(title = "设置检查") {
         ChecklistRow(
             title = "通知权限",
-            detail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                "Android 13 及以上需要通知权限，才能显示常驻服务通知。"
-            } else {
-                "需要允许通知，才能显示常驻服务通知。"
-            },
             done = checklist.notificationsReady,
             actionLabel = "允许",
             onAction = onNotificationFix,
@@ -480,7 +432,6 @@ private fun ChecklistCard(
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         ChecklistRow(
             title = "设备管理员",
-            detail = "只授予“强制锁屏”权限，不会擦除设备数据，也不能解锁设备。",
             done = checklist.adminActive,
             actionLabel = "开启",
             onAction = onAdminFix,
@@ -488,7 +439,6 @@ private fun ChecklistCard(
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         ChecklistRow(
             title = "安全锁屏",
-            detail = "系统需要先设置 PIN、图案或密码，本应用才能安全地锁屏。",
             done = checklist.deviceSecure,
             actionLabel = "去设置",
             onAction = onSecureFix,
@@ -496,15 +446,9 @@ private fun ChecklistCard(
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         ChecklistRow(
             title = "电池优化白名单",
-            detail = "在系统设置中把“快捷锁屏”设为不受电池优化限制，减少后台服务被回收。",
             done = checklist.batteryUnrestricted,
             actionLabel = "去设置",
             onAction = onBatteryFix,
-        )
-        Text(
-            text = "vivo、OPPO、小米等机型可能还有独立的“自启动/后台高耗电”开关；如果重启后服务没有自动恢复，请在系统设置里允许“快捷锁屏”自启动。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -512,7 +456,6 @@ private fun ChecklistCard(
 @Composable
 private fun ChecklistRow(
     title: String,
-    detail: String,
     done: Boolean,
     actionLabel: String,
     onAction: () -> Unit,
@@ -521,13 +464,8 @@ private fun ChecklistRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (done) {
@@ -556,16 +494,13 @@ private fun NearbyCard(
     pairingActive: Boolean,
     onPair: (DiscoveredPeer) -> Unit,
 ) {
-    SectionCard(
-        title = "附近电脑",
-        subtitle = "配对码需要电脑和手机两端人工核对；发现消息本身不作为认证。",
-    ) {
+    SectionCard(title = "附近电脑") {
         if (computers.isEmpty()) {
             Text(
                 text = if (running) {
-                    "正在搜索同一局域网内的电脑…"
+                    "正在搜索电脑…"
                 } else {
-                    "开启锁屏服务后，这里会列出附近的电脑。"
+                    "服务开启后显示附近电脑"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -610,10 +545,7 @@ private fun PairedCard(
     onlinePcs: List<DiscoveredPeer>,
     onUnpair: (PairedPeer) -> Unit,
 ) {
-    SectionCard(
-        title = "已配对电脑",
-        subtitle = "“在线”表示最近几秒内收到过这台电脑的局域网广播。同一台电脑重新配对会替换旧密钥；解除配对后，它不能再锁屏。",
-    ) {
+    SectionCard(title = "已配对电脑") {
         if (paired.isEmpty()) {
             Text(
                 text = "还没有已配对的电脑。",
@@ -661,22 +593,6 @@ private fun PairedCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SecurityNote() {
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Text(
-            text = "安全说明：本应用不会擦除数据、不会解锁设备，也不使用账号或云服务。" +
-                "设备管理员仅申请“强制锁屏”权限；配对和锁屏消息只在本机局域网内传输，密钥只保存在本机私有存储中。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(14.dp),
-        )
     }
 }
 
@@ -729,12 +645,6 @@ private fun PairingDialog(
                         modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
                     )
                 }
-                Text(
-                    text = "请确认电脑屏幕上显示相同的 6 位配对码。只有双方都点击确认后才会保存配对；" +
-                        "拒绝、取消、超时或断线都不会保存。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
         confirmButton = {
