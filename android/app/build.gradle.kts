@@ -71,6 +71,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -86,6 +89,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.flyfishxu:kadb:1.3.0")
 
     testImplementation("junit:junit:4.13.2")
     // Real org.json for local JVM tests (the android.jar stub throws "Stub!").

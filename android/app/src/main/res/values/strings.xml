@@ -6,6 +6,9 @@
     <string name="notification_title">快捷锁屏</string>
     <string name="notification_connected">已连接电脑</string>
     <string name="notification_disconnected">未连接电脑</string>
+    <string name="adb_pairing_title">ADB 返回配对</string>
+    <string name="adb_pairing_channel_name">ADB 配对</string>
+    <string name="adb_pairing_channel_description">通过无线调试配对回环 ADB，用于老板键返回</string>
     <string name="accessibility_service_description">用于执行锁屏、下滑和老板键回桌面/返回动作；会记录最近一个可启动应用的包名，用于返回上一个应用。锁屏可能允许使用指纹解锁。本服务不读取屏幕内容，也不记录任何按键。</string>
     <string name="device_admin_description">允许“快捷锁屏”根据已配对电脑的请求立即锁屏。此权限不能擦除数据、修改锁屏密码或解锁设备。</string>
 </resources>

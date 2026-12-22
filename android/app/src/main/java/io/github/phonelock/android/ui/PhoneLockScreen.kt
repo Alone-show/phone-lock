@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,11 +44,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +64,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.phonelock.android.R
+import io.github.phonelock.android.adb.AdbBossManager
+import io.github.phonelock.android.adb.AdbPairingService
 import io.github.phonelock.android.admin.LockDeviceAdminReceiver
 import io.github.phonelock.android.controller.AppController
 import io.github.phonelock.android.controller.PairingPromptManager
@@ -123,6 +129,9 @@ fun PhoneLockScreen(controller: AppController) {
     val compatibilityMode by controller.fingerprintMode.collectAsStateWithLifecycle()
 
     val accessibility by LockAccessibility.state.collectAsStateWithLifecycle()
+    val adbState by AdbBossManager.state.collectAsStateWithLifecycle()
+    var showAdbPairDialog by rememberSaveable { mutableStateOf(false) }
+    var adbPairingCode by rememberSaveable { mutableStateOf("") }
 
     val localIps by produceState(initialValue = emptyList<String>()) {
         while (true) {
@@ -211,6 +220,11 @@ fun PhoneLockScreen(controller: AppController) {
     val onAccessibilityFix: () -> Unit = {
         openSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
+    val onAdbPair: () -> Unit = {
+        AdbPairingService.start(context)
+        adbPairingCode = ""
+        showAdbPairDialog = true
+    }
     val onCompatibilityToggle: (Boolean) -> Unit = { enable ->
         controller.setFingerprintMode(enable)
         if (enable && !accessibility.enabled) {
@@ -252,6 +266,12 @@ fun PhoneLockScreen(controller: AppController) {
                     onOpenSettings = onAccessibilityFix,
                 )
             }
+            item {
+                AdbBossCard(
+                    state = adbState,
+                    onPair = onAdbPair,
+                )
+            }
             if (!checklist.allDone) {
                 item {
                     ChecklistCard(
@@ -287,6 +307,158 @@ fun PhoneLockScreen(controller: AppController) {
             onConfirm = { controller.resolvePairingPrompt(active.id, true) },
             onDecline = { controller.resolvePairingPrompt(active.id, false) },
         )
+    }
+
+    if (showAdbPairDialog) {
+        AdbPairingDialog(
+            state = adbState,
+            code = adbPairingCode,
+            onCodeChange = { value ->
+                adbPairingCode = value.filter(Char::isDigit).take(6)
+            },
+            onOpenWirelessDebugging = { openWirelessDebugging(context) },
+            onSubmit = { AdbPairingService.submitCode(context, adbPairingCode) },
+            onDismiss = {
+                AdbPairingService.cancel(context)
+                showAdbPairDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AdbPairingDialog(
+    state: AdbBossManager.State,
+    code: String,
+    onCodeChange: (String) -> Unit,
+    onOpenWirelessDebugging: () -> Unit,
+    onSubmit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "ADB 配对",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "保持系统配对弹窗打开，输入 6 位码",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onOpenWirelessDebugging,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("打开无线调试")
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = code.padEnd(6, '·'),
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 6.sp,
+                    )
+                }
+                AdbPairingKeypad(code = code, onCodeChange = onCodeChange)
+                if (state.message.isNotBlank()) {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (state.pairing) {
+                    Text(
+                        text = "正在等待配对码…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (state.paired) {
+                    Text(
+                        text = "ADB 已配对成功，可以关闭此窗口。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消")
+                    }
+                    TextButton(
+                        onClick = onSubmit,
+                        enabled = code.length == 6,
+                    ) {
+                        Text("配对")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdbPairingKeypad(
+    code: String,
+    onCodeChange: (String) -> Unit,
+) {
+    val rows = listOf(
+        listOf("1", "2", "3", "4", "5", "6"),
+        listOf("7", "8", "9", "0", "删除", "清空"),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        rows.forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                row.forEach { label ->
+                    OutlinedButton(
+                        onClick = {
+                            when (label) {
+                                "清空" -> onCodeChange("")
+                                "删除" -> onCodeChange(code.dropLast(1))
+                                else -> if (code.length < 6) onCodeChange(code + label)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(30.dp),
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -409,6 +581,48 @@ private fun CompatibilityCard(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Text("无障碍设置")
+        }
+    }
+}
+
+@Composable
+private fun AdbBossCard(
+    state: AdbBossManager.State,
+    onPair: () -> Unit,
+) {
+    SectionCard(title = "ADB 返回") {
+        Text(
+            text = when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> "需要 Android 11 或更高版本"
+                state.pairing -> "正在配对…"
+                state.paired -> "ADB 已配对（老板键优先走 shell）"
+                else -> "未配对（使用最近任务回退）"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (state.paired) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        if (state.message.isNotBlank()) {
+            Text(
+                text = state.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = "需要开启无线调试；让系统配对弹窗保持打开，在 App 弹窗用数字键输入 6 位配对码。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = onPair,
+            enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !state.pairing,
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Text(if (state.paired) "重新配对" else "ADB 配对")
         }
     }
 }
@@ -661,6 +875,35 @@ private fun openSettings(context: Context, intent: Intent) {
     } catch (exc: Exception) {
         toast(context, "无法打开系统设置")
     }
+}
+
+private fun openWirelessDebugging(context: Context) {
+    if (Build.MANUFACTURER.equals("vivo", ignoreCase = true)) {
+        val direct = Intent()
+            .setComponent(
+                ComponentName(
+                    "com.android.settings",
+                    "com.vivo.settings.VivoSubSettings",
+                ),
+            )
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+            .putExtra(
+                ":settings:show_fragment",
+                "com.android.settings.development.AdbWirelessDebuggingFragment",
+            )
+            .putExtra(":settings:show_fragment_title", "无线调试")
+        try {
+            context.startActivity(direct)
+            return
+        } catch (exc: Exception) {
+            // Fall through to the public Developer options screen.
+        }
+    }
+    openSettings(
+        context,
+        Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT),
+    )
 }
 
 private fun toast(context: Context, text: String) {

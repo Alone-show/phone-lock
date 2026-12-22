@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import io.github.phonelock.android.core.Protocol
+import io.github.phonelock.android.adb.AdbBossManager
 
 /**
  * Optional accessibility actions: lock, swipe, and the boss-key home/return toggle.
@@ -179,8 +180,11 @@ class LockAccessibilityService : AccessibilityService() {
                 }
             }
             BossKeyState.Decision.RESUME -> {
-                action.packageName ?: return Protocol.STATUS_NO_PREVIOUS_APP
-                if (resumeFromRecents()) {
+                val pkg = action.packageName ?: return Protocol.STATUS_NO_PREVIOUS_APP
+                if (AdbBossManager.startPackage(pkg)) {
+                    bossState.markResumed(SystemClock.uptimeMillis())
+                    Protocol.STATUS_RESUMED
+                } else if (resumeFromRecents()) {
                     bossState.markResumed(SystemClock.uptimeMillis())
                     Protocol.STATUS_RESUMED
                 } else {
