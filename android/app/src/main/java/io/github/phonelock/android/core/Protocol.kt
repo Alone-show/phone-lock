@@ -31,6 +31,7 @@ object Protocol {
     const val LOCK_TIMEOUT_MS = 5_000L
     const val LOCK_CONNECT_TIMEOUT_MS = 3_000L
     const val GESTURE_TIMEOUT_MS = 5_000L
+    const val ACCESSIBILITY_CONNECT_WAIT_MS = 1_500L
 
     const val KIND_PC = "pc"
     const val KIND_PHONE = "phone"

@@ -1,18 +1,24 @@
 package io.github.phonelock.android.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityEvent
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Optional lock path that simulates the power button with GLOBAL_ACTION_LOCK_SCREEN.
@@ -21,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LockAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
+        LockAccessibility.refresh(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -29,8 +36,15 @@ class LockAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
+        LockAccessibility.refresh(applicationContext)
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         if (instance === this) instance = null
+        LockAccessibility.refresh(applicationContext)
         super.onDestroy()
     }
 
@@ -103,10 +117,31 @@ class LockAccessibilityService : AccessibilityService() {
 object LockAccessibility {
     data class State(val enabled: Boolean, val connected: Boolean)
 
-    fun state(context: Context): State = State(
-        enabled = isEnabled(context),
-        connected = LockAccessibilityService.isConnected(),
-    )
+    private val _state = MutableStateFlow(State(false, false))
+    val state: StateFlow<State> = _state.asStateFlow()
+
+    fun refresh(context: Context) {
+        _state.value = State(
+            enabled = isEnabled(context),
+            connected = LockAccessibilityService.isConnected(),
+        )
+    }
+
+    fun awaitConnected(context: Context, timeoutMs: Long = 1_500): Boolean {
+        if (LockAccessibilityService.isConnected()) return true
+        if (!isEnabled(context)) return false
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
+            if (LockAccessibilityService.isConnected()) return true
+            try {
+                Thread.sleep(50)
+            } catch (exc: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return LockAccessibilityService.isConnected()
+            }
+        }
+        return LockAccessibilityService.isConnected()
+    }
 
     fun isEnabled(context: Context): Boolean {
         val expected = ComponentName(context, LockAccessibilityService::class.java)
@@ -117,9 +152,21 @@ object LockAccessibility {
             )
         } catch (exc: Exception) {
             null
-        } ?: return false
-        return enabledServices.split(':').any { value ->
+        }
+        val enabledInSettings = enabledServices?.split(':')?.any { value ->
             ComponentName.unflattenFromString(value) == expected
+        } == true
+        if (enabledInSettings) return true
+        return try {
+            val manager = context.getSystemService(AccessibilityManager::class.java) ?: return false
+            manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { info ->
+                    val serviceInfo = info.resolveInfo?.serviceInfo
+                    serviceInfo?.packageName == expected.packageName &&
+                        serviceInfo.name == expected.className
+                }
+        } catch (exc: Exception) {
+            false
         }
     }
 }

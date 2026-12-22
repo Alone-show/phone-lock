@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import io.github.phonelock.android.net.LockDeviceState
+import io.github.phonelock.android.service.LockAccessibility
 import io.github.phonelock.android.service.LockAccessibilityService
 
 /** Reads the real DevicePolicyManager/KeyguardManager state for a lock request. */
@@ -24,7 +25,11 @@ class AndroidDeviceLocker(
 
     @Suppress("DEPRECATION")
     override fun lockNow() {
-        if (preferAccessibility() && LockAccessibilityService.lockScreen()) return
+        if (preferAccessibility()) {
+            val connected = LockAccessibilityService.isConnected() ||
+                LockAccessibility.awaitConnected(appContext)
+            if (connected && LockAccessibilityService.lockScreen()) return
+        }
         devicePolicyManager.lockNow()
     }
 }

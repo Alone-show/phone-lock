@@ -104,8 +104,12 @@ fun PhoneLockScreen(controller: AppController) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     DisposableEffect(lifecycleOwner) {
+        LockAccessibility.refresh(context)
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshKey++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshKey++
+                LockAccessibility.refresh(context)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -118,12 +122,7 @@ fun PhoneLockScreen(controller: AppController) {
     val message by controller.message.collectAsStateWithLifecycle()
     val compatibilityMode by controller.fingerprintMode.collectAsStateWithLifecycle()
 
-    val accessibility by produceState(initialValue = LockAccessibility.state(context)) {
-        while (true) {
-            value = LockAccessibility.state(context)
-            delay(2_000)
-        }
-    }
+    val accessibility by LockAccessibility.state.collectAsStateWithLifecycle()
 
     val localIps by produceState(initialValue = emptyList<String>()) {
         while (true) {

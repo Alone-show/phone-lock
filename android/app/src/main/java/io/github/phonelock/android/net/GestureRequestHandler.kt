@@ -13,6 +13,7 @@ import java.net.SocketTimeoutException
 /** The Android operation an authenticated gesture request is allowed to perform. */
 interface GestureDeviceState {
     fun isAccessibilityConnected(): Boolean
+    fun awaitAccessibilityConnected(timeoutMs: Long): Boolean
     fun swipeUp(): Boolean
 }
 
@@ -71,10 +72,14 @@ class GestureRequestHandler(
         }
 
         val status = try {
-            when {
-                !deviceState.isAccessibilityConnected() -> Protocol.STATUS_ACCESSIBILITY_REQUIRED
-                deviceState.swipeUp() -> Protocol.STATUS_SWIPED
-                else -> Protocol.STATUS_GESTURE_FAILED
+            val connected = deviceState.isAccessibilityConnected() ||
+                deviceState.awaitAccessibilityConnected(Protocol.ACCESSIBILITY_CONNECT_WAIT_MS)
+            if (!connected) {
+                Protocol.STATUS_ACCESSIBILITY_REQUIRED
+            } else if (deviceState.swipeUp()) {
+                Protocol.STATUS_SWIPED
+            } else {
+                Protocol.STATUS_GESTURE_FAILED
             }
         } catch (exc: Exception) {
             Protocol.STATUS_GESTURE_FAILED

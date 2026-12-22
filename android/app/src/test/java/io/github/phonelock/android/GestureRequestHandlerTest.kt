@@ -34,8 +34,14 @@ class GestureRequestHandlerTest {
         var swipeResult: Boolean = true,
     ) : GestureDeviceState {
         var swipeCalls = 0
+        var awaitCalls = 0
+        var awaitResult: Boolean? = null
 
         override fun isAccessibilityConnected(): Boolean = accessibilityConnected
+        override fun awaitAccessibilityConnected(timeoutMs: Long): Boolean {
+            awaitCalls++
+            return awaitResult ?: accessibilityConnected
+        }
         override fun swipeUp(): Boolean {
             swipeCalls++
             return swipeResult
@@ -130,6 +136,16 @@ class GestureRequestHandlerTest {
         val device = FakeDevice(accessibilityConnected = false)
         assertEquals(Protocol.STATUS_ACCESSIBILITY_REQUIRED, runCase(device)!!.getString("status"))
         assertEquals(0, device.swipeCalls)
+    }
+
+    @Test
+    fun waitsForAccessibilityThenSwipes() {
+        val device = FakeDevice(accessibilityConnected = false)
+        device.awaitResult = true
+        val result = runCase(device)
+        assertEquals(Protocol.STATUS_SWIPED, result!!.getString("status"))
+        assertEquals(1, device.awaitCalls)
+        assertEquals(1, device.swipeCalls)
     }
 
     @Test

@@ -101,7 +101,7 @@ class AppController(private val app: Application) {
             deviceState = AndroidDeviceLocker(app) {
                 prefs.getBoolean(KEY_FINGERPRINT_MODE, false)
             },
-            gestureState = AndroidGesturePerformer(),
+            gestureState = AndroidGesturePerformer(app),
             isAppVisible = { _appVisible.value },
             onPairingOutcome = { outcome -> handlePairingOutcome(outcome) },
             onIncomingPairingRejected = { reason -> handleIncomingRejected(reason) },
