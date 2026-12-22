@@ -32,8 +32,10 @@ class GestureRequestHandlerTest {
     private class FakeDevice(
         var accessibilityConnected: Boolean,
         var swipeResult: Boolean = true,
+        var bossStatus: String = Protocol.STATUS_WENT_HOME,
     ) : GestureDeviceState {
         var swipeCalls = 0
+        var bossCalls = 0
         var awaitCalls = 0
         var awaitResult: Boolean? = null
 
@@ -46,9 +48,17 @@ class GestureRequestHandlerTest {
             swipeCalls++
             return swipeResult
         }
+        override fun bossToggle(): String {
+            bossCalls++
+            return bossStatus
+        }
     }
 
-    private fun runCase(device: FakeDevice, tamperCommit: Boolean = false): JSONObject? = runBlocking {
+    private fun runCase(
+        device: FakeDevice,
+        tamperCommit: Boolean = false,
+        action: String = gesture,
+    ): JSONObject? = runBlocking {
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val handler = GestureRequestHandler(
             ownDeviceId = phoneId,
@@ -81,7 +91,7 @@ class GestureRequestHandlerTest {
                         .put("pc_id", pcId)
                         .put("phone_id", phoneId)
                         .put("request_id", Base64Codec.encode(requestId))
-                        .put("gesture", gesture),
+                        .put("gesture", action),
                 )
                 val challenge = FrameCodec.readFrom(input)
                 assertEquals("gesture_challenge", challenge.getString("type"))
@@ -89,7 +99,7 @@ class GestureRequestHandlerTest {
                 val nonce = Base64Codec.decode(challenge.getString("nonce"), "nonce")
                 assertEquals(Protocol.NONCE_BYTES, nonce.size)
 
-                val tag = Crypto.gestureTag(key, pcId, phoneId, requestId, nonce, gesture).also {
+                val tag = Crypto.gestureTag(key, pcId, phoneId, requestId, nonce, action).also {
                     if (tamperCommit) it[0] = (it[0].toInt() xor 0xFF).toByte()
                 }
                 FrameCodec.writeTo(
@@ -107,10 +117,10 @@ class GestureRequestHandlerTest {
                     val message = FrameCodec.readFrom(input)
                     assertEquals("gesture_result", message.getString("type"))
                     assertEquals(Base64Codec.encode(requestId), message.getString("request_id"))
-                    assertEquals(gesture, message.getString("gesture"))
+                    assertEquals(action, message.getString("gesture"))
                     val status = message.getString("status")
                     assertArrayEquals(
-                        Crypto.gestureResultTag(key, pcId, phoneId, requestId, nonce, gesture, status),
+                        Crypto.gestureResultTag(key, pcId, phoneId, requestId, nonce, action, status),
                         Base64Codec.decode(message.getString("tag"), "tag"),
                     )
                     result = message
@@ -161,5 +171,41 @@ class GestureRequestHandlerTest {
         val result = runCase(device, tamperCommit = true)
         assertNull(result)
         assertEquals(0, device.swipeCalls)
+    }
+
+    @Test
+    fun bossToggleWentHomeIsSigned() {
+        val device = FakeDevice(accessibilityConnected = true, bossStatus = Protocol.STATUS_WENT_HOME)
+        val result = runCase(device, action = Protocol.ACTION_BOSS_TOGGLE)
+        assertEquals(Protocol.STATUS_WENT_HOME, result!!.getString("status"))
+        assertEquals(1, device.bossCalls)
+        assertEquals(0, device.swipeCalls)
+    }
+
+    @Test
+    fun bossToggleResumedIsSigned() {
+        val device = FakeDevice(accessibilityConnected = true, bossStatus = Protocol.STATUS_RESUMED)
+        val result = runCase(device, action = Protocol.ACTION_BOSS_TOGGLE)
+        assertEquals(Protocol.STATUS_RESUMED, result!!.getString("status"))
+        assertEquals(1, device.bossCalls)
+    }
+
+    @Test
+    fun bossToggleWithoutPreviousAppIsSigned() {
+        val device = FakeDevice(
+            accessibilityConnected = true,
+            bossStatus = Protocol.STATUS_NO_PREVIOUS_APP,
+        )
+        val result = runCase(device, action = Protocol.ACTION_BOSS_TOGGLE)
+        assertEquals(Protocol.STATUS_NO_PREVIOUS_APP, result!!.getString("status"))
+        assertEquals(1, device.bossCalls)
+    }
+
+    @Test
+    fun bossToggleRequiresAccessibility() {
+        val device = FakeDevice(accessibilityConnected = false)
+        val result = runCase(device, action = Protocol.ACTION_BOSS_TOGGLE)
+        assertEquals(Protocol.STATUS_ACCESSIBILITY_REQUIRED, result!!.getString("status"))
+        assertEquals(0, device.bossCalls)
     }
 }

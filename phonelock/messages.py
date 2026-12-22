@@ -64,11 +64,42 @@ GESTURE_MESSAGES: dict[str, str] = {
 
 def gesture_message(outcome: GestureOutcome) -> tuple[bool, str]:
     """Return (is_success, message)."""
-    if outcome.success:
+    if outcome.verified and outcome.status == "swiped":
         return True, "已切换到下一个短视频。"
     template = GESTURE_MESSAGES.get(outcome.status)
     if template is None:
         return False, f"下滑失败（{outcome.status}）。"
+    return False, template
+
+
+BOSS_MESSAGES: dict[str, str] = {
+    "offline": "手机不在线。请确认手机与电脑在同一 Wi-Fi，且手机 App 的锁屏服务已开启。",
+    "unconfirmed": "老板键请求已发送，但未收到手机确认。请查看手机当前状态。",
+    "unknown_peer": "手机不认识这台电脑，可能已经解除配对。请重新配对。",
+    "unsupported_gesture": "手机不支持老板键，请确认两端都是最新版本。",
+    "accessibility_required": "手机没有开启“兼容”的无障碍服务，无法使用老板键。请在手机 App 里开启。",
+    "no_previous_app": "没有可返回的上一个应用。",
+    "launch_failed": "打开上一个应用失败，可能被系统拦截，或应用已卸载。",
+    "action_failed": "手机系统没有执行老板键动作。",
+    "gesture_failed": "手机没有完成老板键动作。",
+    "auth_failed": "配对校验失败，请在电脑和手机上重新配对。",
+    "malformed": "手机返回了无法识别的响应，无法确认老板键结果。",
+    "invalid_arguments": "内部参数无效，老板键请求没有发出。",
+    "no_phone": "还没有选择目标手机，请先完成配对。",
+    "rejected": "手机拒绝了老板键请求。",
+    "unknown": "老板键操作失败。",
+}
+
+
+def boss_message(outcome: GestureOutcome) -> tuple[bool, str]:
+    """Return (is_success, message) for the boss-key toggle."""
+    if outcome.verified and outcome.status == "went_home":
+        return True, "已回到桌面。"
+    if outcome.verified and outcome.status == "resumed":
+        return True, "已返回上一个应用。"
+    template = BOSS_MESSAGES.get(outcome.status)
+    if template is None:
+        return False, f"老板键失败（{outcome.status}）。"
     return False, template
 
 

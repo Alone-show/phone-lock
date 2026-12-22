@@ -24,6 +24,7 @@ class ProtocolVectorsTest {
     private val pair: JSONObject = vectors.getJSONObject("pair")
     private val lock: JSONObject = vectors.getJSONObject("lock")
     private val gesture: JSONObject = vectors.getJSONObject("gesture")
+    private val boss: JSONObject = vectors.getJSONObject("boss")
 
     private fun b64(value: String): ByteArray = Base64.getDecoder().decode(value)
 
@@ -135,7 +136,50 @@ class ProtocolVectorsTest {
             Base64Codec.encode(Crypto.gestureTag(key, pcId, phoneId, requestId, challenge, name)),
         )
         val resultTags = gesture.getJSONObject("result_tags_b64")
-        for (status in GestureProtocol.RESULT_STATUSES) {
+        val statuses = resultTags.keys()
+        while (statuses.hasNext()) {
+            val status = statuses.next()
+            val expected = resultTags.getString(status)
+            assertEquals(
+                expected,
+                Base64Codec.encode(
+                    Crypto.gestureResultTag(key, pcId, phoneId, requestId, challenge, name, status)
+                ),
+            )
+            val result = GestureProtocol.resultMessage(
+                key,
+                pcId,
+                phoneId,
+                requestId,
+                challenge,
+                name,
+                status,
+            )
+            assertEquals("gesture_result", result.getString("type"))
+            assertEquals(status, result.getString("status"))
+            assertEquals(name, result.getString("gesture"))
+            assertEquals(expected, result.getString("tag"))
+        }
+    }
+
+    @Test
+    fun bossTagsAndAllResultTagsMatchTheVector() {
+        val key = b64(boss.getString("pair_key_b64"))
+        val pcId = boss.getString("pc_id")
+        val phoneId = boss.getString("phone_id")
+        val requestId = b64(boss.getString("request_id_b64"))
+        val challenge = b64(boss.getString("challenge_b64"))
+        val name = boss.getString("gesture")
+
+        assertEquals("boss_toggle", name)
+        assertEquals(
+            boss.getString("gesture_tag_b64"),
+            Base64Codec.encode(Crypto.gestureTag(key, pcId, phoneId, requestId, challenge, name)),
+        )
+        val resultTags = boss.getJSONObject("result_tags_b64")
+        val statuses = resultTags.keys()
+        while (statuses.hasNext()) {
+            val status = statuses.next()
             val expected = resultTags.getString(status)
             assertEquals(
                 expected,

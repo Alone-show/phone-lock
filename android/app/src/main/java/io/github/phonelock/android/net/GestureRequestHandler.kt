@@ -15,6 +15,7 @@ interface GestureDeviceState {
     fun isAccessibilityConnected(): Boolean
     fun awaitAccessibilityConnected(timeoutMs: Long): Boolean
     fun swipeUp(): Boolean
+    fun bossToggle(): String
 }
 
 /**
@@ -76,10 +77,13 @@ class GestureRequestHandler(
                 deviceState.awaitAccessibilityConnected(Protocol.ACCESSIBILITY_CONNECT_WAIT_MS)
             if (!connected) {
                 Protocol.STATUS_ACCESSIBILITY_REQUIRED
-            } else if (deviceState.swipeUp()) {
-                Protocol.STATUS_SWIPED
             } else {
-                Protocol.STATUS_GESTURE_FAILED
+                when (begin.gesture) {
+                    Protocol.GESTURE_SWIPE_UP ->
+                        if (deviceState.swipeUp()) Protocol.STATUS_SWIPED else Protocol.STATUS_GESTURE_FAILED
+                    Protocol.ACTION_BOSS_TOGGLE -> deviceState.bossToggle()
+                    else -> Protocol.STATUS_GESTURE_FAILED
+                }
             }
         } catch (exc: Exception) {
             Protocol.STATUS_GESTURE_FAILED

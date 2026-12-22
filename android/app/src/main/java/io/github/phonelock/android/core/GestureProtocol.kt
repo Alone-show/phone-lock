@@ -12,10 +12,18 @@ data class GestureBegin(
 object GestureProtocol {
     val RESULT_STATUSES: Set<String> = setOf(
         Protocol.STATUS_SWIPED,
+        Protocol.STATUS_WENT_HOME,
+        Protocol.STATUS_RESUMED,
+        Protocol.STATUS_NO_PREVIOUS_APP,
+        Protocol.STATUS_LAUNCH_FAILED,
+        Protocol.STATUS_ACTION_FAILED,
         Protocol.STATUS_ACCESSIBILITY_REQUIRED,
         Protocol.STATUS_GESTURE_FAILED,
     )
-    val SUPPORTED_GESTURES: Set<String> = setOf(Protocol.GESTURE_SWIPE_UP)
+    val SUPPORTED_GESTURES: Set<String> = setOf(
+        Protocol.GESTURE_SWIPE_UP,
+        Protocol.ACTION_BOSS_TOGGLE,
+    )
 
     /** Structural validation only; trust lookup and accessibility checks are done by the caller. */
     fun parseBegin(message: JSONObject): GestureBegin? {

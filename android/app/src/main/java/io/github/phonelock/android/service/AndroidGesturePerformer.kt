@@ -13,4 +13,6 @@ class AndroidGesturePerformer(
         LockAccessibility.awaitConnected(context, timeoutMs)
 
     override fun swipeUp(): Boolean = LockAccessibilityService.swipeUp()
+
+    override fun bossToggle(): String = LockAccessibilityService.bossToggle()
 }

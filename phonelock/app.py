@@ -65,7 +65,7 @@ from .constants import (
 )
 from .discovery import DiscoveryService, Peer
 from .errors import AutostartError, ConfigError, DiscoveryError
-from .gesture import GestureOutcome, gesture_phone
+from .gesture import GestureOutcome, boss_toggle_phone, gesture_phone
 from .input_hotkey import (
     Hotkey,
     HotkeyRecorder,
@@ -75,7 +75,7 @@ from .input_hotkey import (
 )
 from .lock import LockOutcome, lock_phone
 from .logging_setup import setup_logging
-from .messages import gesture_message, lock_message, pair_message
+from .messages import boss_message, gesture_message, lock_message, pair_message
 from .pairing import (
     DeviceIdentity,
     PairPrompt,
@@ -263,6 +263,8 @@ class PhoneLockController(QObject):
     lockFinished = Signal(object)
     gestureStarted = Signal(str)
     gestureFinished = Signal(object)
+    bossStarted = Signal(str)
+    bossFinished = Signal(object)
     warning = Signal(str)
     stateChanged = Signal()
 
@@ -284,6 +286,7 @@ class PhoneLockController(QObject):
         self._pair_busy = False
         self._lock_busy = False
         self._gesture_busy = False
+        self._boss_busy = False
         self._threads: set[threading.Thread] = set()
         self._repair_active()
 
@@ -302,6 +305,11 @@ class PhoneLockController(QObject):
     def gesture_busy(self) -> bool:
         with self._state_lock:
             return self._gesture_busy
+
+    @property
+    def boss_busy(self) -> bool:
+        with self._state_lock:
+            return self._boss_busy
 
     def _repair_active(self) -> None:
         peers = self.trust.peers()
@@ -608,6 +616,73 @@ class PhoneLockController(QObject):
         with self._state_lock:
             self._gesture_busy = False
         self.gestureFinished.emit(GestureReport(outcome, phone.device_id, phone.name))
+
+    # ------------------------------------------------------------------ boss
+    def boss_toggle_active(self) -> None:
+        with self._state_lock:
+            if self._boss_busy:
+                return
+            self._boss_busy = True
+        phone = self.trust.get(self.config.active_phone_id) if self.config.active_phone_id else None
+        if phone is None:
+            self._finish_boss_immediately("no_phone", "", "")
+            return
+
+        live = None
+        if self.discovery is not None:
+            live = next(
+                (
+                    peer
+                    for peer in self.discovery.snapshot()
+                    if peer.kind == KIND_PHONE and peer.device_id == phone.device_id
+                ),
+                None,
+            )
+        if live is not None:
+            host, port = live.host, live.port
+        elif phone.last_host and phone.last_port:
+            host, port = phone.last_host, phone.last_port
+        else:
+            self._finish_boss_immediately("offline", phone.device_id, phone.name)
+            return
+
+        self.bossStarted.emit(phone.name)
+        self._spawn(self._boss_worker, phone, host, int(port))
+
+    def _finish_boss_immediately(self, status: str, phone_id: str, phone_name: str) -> None:
+        with self._state_lock:
+            self._boss_busy = False
+        self.bossFinished.emit(GestureReport(GestureOutcome(status, False), phone_id, phone_name))
+
+    def _boss_worker(self, phone: TrustedPeer, host: str, port: int) -> None:
+        started = time.monotonic()
+        try:
+            outcome = boss_toggle_phone(
+                host,
+                port,
+                self.identity.device_id,
+                phone.device_id,
+                phone.pair_key,
+                timeout=LOCK_TIMEOUT,
+            )
+        except Exception:
+            log.exception("boss worker failed")
+            outcome = GestureOutcome("unknown", False)
+        if outcome.success:
+            try:
+                self.trust.set_last_address(phone.device_id, host, port)
+            except ConfigError as exc:
+                log.error("cannot persist address after boss key: %s", exc)
+        log.info(
+            "boss request to %s finished: status=%s verified=%s elapsed=%.0fms",
+            phone.device_id,
+            outcome.status,
+            outcome.verified,
+            (time.monotonic() - started) * 1000,
+        )
+        with self._state_lock:
+            self._boss_busy = False
+        self.bossFinished.emit(GestureReport(outcome, phone.device_id, phone.name))
 
     # --------------------------------------------------------------- threads
     def _spawn(self, target, *args) -> None:
@@ -1178,6 +1253,7 @@ class MainWindow(QMainWindow):
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
         self._gesture_hotkey_active = False
+        self._boss_hotkey_active = False
         self._autostart_busy = False
         self._autostart_status = AutostartStatus("error", "正在检测登录自启动状态…", False)
         self._suppress_deactivate_until = 0.0
@@ -1188,8 +1264,10 @@ class MainWindow(QMainWindow):
         self.tray: QSystemTrayIcon | None = None
         self.input_hotkey = InputHotkey(self.controller.config.hotkey_preferred, self)
         self.gesture_hotkey = InputHotkey(self.controller.config.swipe_hotkey_preferred, self)
+        self.boss_hotkey = InputHotkey(self.controller.config.boss_hotkey_preferred, self)
         self._hotkey_display = self.input_hotkey.display
         self._gesture_hotkey_display = self.gesture_hotkey.display
+        self._boss_hotkey_display = self.boss_hotkey.display
 
         self.setWindowTitle(APP_NAME_ZH)
         self.setWindowIcon(app_icon())
@@ -1249,6 +1327,11 @@ class MainWindow(QMainWindow):
         self.swipe_button.setObjectName("secondaryButton")
         self.swipe_button.setMinimumHeight(36)
         self.swipe_button.clicked.connect(self.controller.gesture_active)
+        self.boss_button = QPushButton("老板键")
+        self.boss_button.setObjectName("secondaryButton")
+        self.boss_button.setMinimumHeight(36)
+        self.boss_button.setToolTip("按一次回桌面，再按一次返回上一个应用")
+        self.boss_button.clicked.connect(self.controller.boss_toggle_active)
         target_layout.addWidget(self.target_name)
         status_row = QHBoxLayout()
         status_row.setSpacing(6)
@@ -1263,6 +1346,7 @@ class MainWindow(QMainWindow):
         actions.setSpacing(6)
         actions.addWidget(self.lock_button)
         actions.addWidget(self.swipe_button)
+        actions.addWidget(self.boss_button)
         target_layout.addLayout(actions)
         root.addWidget(target_card)
 
@@ -1348,6 +1432,20 @@ class MainWindow(QMainWindow):
         gesture_row.addWidget(self.gesture_hotkey_label, 1)
         gesture_row.addWidget(self.edit_gesture_hotkey_button)
         hotkey_layout.addLayout(gesture_row)
+        self.boss_hotkey_label = QLabel("正在注册老板键快捷键…")
+        self.boss_hotkey_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.boss_hotkey_label.setWordWrap(True)
+        self.boss_hotkey_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.edit_boss_hotkey_button = QPushButton("修改")
+        self.edit_boss_hotkey_button.setToolTip("修改老板键快捷键")
+        self.edit_boss_hotkey_button.clicked.connect(self.edit_boss_hotkey)
+        boss_row = QHBoxLayout()
+        boss_row.setSpacing(6)
+        boss_row.addWidget(self.boss_hotkey_label, 1)
+        boss_row.addWidget(self.edit_boss_hotkey_button)
+        hotkey_layout.addLayout(boss_row)
         root.addWidget(hotkey_card)
 
         autostart_card, autostart_layout = _card("开机启动")
@@ -1457,16 +1555,19 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         lock_action = QAction("锁定当前手机", self)
         gesture_action = QAction("下滑短视频", self)
+        boss_action = QAction("老板键（回桌面/返回）", self)
         target_menu = QMenu("切换目标手机", self)
         target_menu.aboutToShow.connect(self._populate_target_menu)
         show_action = QAction("打开面板…", self)
         quit_action = QAction("退出", self)
         lock_action.triggered.connect(self.controller.lock_active)
         gesture_action.triggered.connect(self.controller.gesture_active)
+        boss_action.triggered.connect(self.controller.boss_toggle_active)
         show_action.triggered.connect(self.show_window)
         quit_action.triggered.connect(self._quit)
         menu.addAction(lock_action)
         menu.addAction(gesture_action)
+        menu.addAction(boss_action)
         menu.addMenu(target_menu)
         menu.addSeparator()
         menu.addAction(show_action)
@@ -1511,17 +1612,21 @@ class MainWindow(QMainWindow):
         self.controller.lockFinished.connect(self._on_lock_finished)
         self.controller.gestureStarted.connect(self._on_gesture_started)
         self.controller.gestureFinished.connect(self._on_gesture_finished)
+        self.controller.bossStarted.connect(self._on_boss_started)
+        self.controller.bossFinished.connect(self._on_boss_finished)
         self.controller.warning.connect(self._on_warning)
         self.controller.stateChanged.connect(self._refresh)
         if self.windows_hotkeys is not None:
             self.windows_hotkeys.lockActivated.connect(self.controller.lock_active)
             self.windows_hotkeys.swipeActivated.connect(self.controller.gesture_active)
+            self.windows_hotkeys.bossActivated.connect(self.controller.boss_toggle_active)
             self.windows_hotkeys.statusChanged.connect(self._on_windows_hotkey_status)
         else:
             self.portal.statusChanged.connect(self._on_hotkey_status)
             self.portal.activated.connect(self.controller.lock_active)
             self.input_hotkey.activated.connect(self.controller.lock_active)
             self.gesture_hotkey.activated.connect(self.controller.gesture_active)
+            self.boss_hotkey.activated.connect(self.controller.boss_toggle_active)
 
     # -------------------------------------------------------------- utilities
     def show_window(self) -> None:
@@ -1666,7 +1771,7 @@ class MainWindow(QMainWindow):
             active_name = snapshot.active.peer.name if snapshot.active is not None else "未选择手机"
             self.tray.setToolTip(
                 f"{APP_NAME_ZH} · {active_name} · 锁屏 {self._hotkey_display}"
-                f" / 下滑 {self._gesture_hotkey_display}"
+                f" / 下滑 {self._gesture_hotkey_display} / 老板键 {self._boss_hotkey_display}"
             )
         self._update_buttons()
 
@@ -1685,6 +1790,9 @@ class MainWindow(QMainWindow):
         self.lock_button.setEnabled(snapshot is not None and snapshot.active is not None and not self.controller.lock_busy)
         self.swipe_button.setEnabled(
             snapshot is not None and snapshot.active is not None and not self.controller.gesture_busy
+        )
+        self.boss_button.setEnabled(
+            snapshot is not None and snapshot.active is not None and not self.controller.boss_busy
         )
         self.unpair_active_button.setEnabled(snapshot is not None and snapshot.active is not None)
         paired_selected = self._selected_id(self.paired_list) is not None
@@ -1820,6 +1928,19 @@ class MainWindow(QMainWindow):
             self.result_label.setText(f"{name}：{message}")
         self._refresh()
 
+    def _on_boss_started(self, name: str) -> None:
+        self.result_label.setText(f"正在让「{name}」切换老板键…")
+        self._update_buttons()
+
+    def _on_boss_finished(self, report: GestureReport) -> None:
+        success, message = boss_message(report.outcome)
+        name = report.phone_name or "手机"
+        if success:
+            self.result_label.setText(f"{message}（{name}）")
+        else:
+            self.result_label.setText(f"{name}：{message}")
+        self._refresh()
+
     def _on_warning(self, message: str) -> None:
         self.result_label.setText(message)
 
@@ -1871,6 +1992,7 @@ class MainWindow(QMainWindow):
             return
         lock_ok = self._try_start_input_hotkey()
         self._try_start_gesture_hotkey()
+        self._try_start_boss_hotkey()
         if lock_ok:
             return
         self.edit_hotkey_button.setVisible(True)
@@ -1885,6 +2007,7 @@ class MainWindow(QMainWindow):
         self.shortcut_settings_button.setVisible(False)
         self.edit_hotkey_button.setVisible(True)
         self.edit_gesture_hotkey_button.setVisible(True)
+        self.edit_boss_hotkey_button.setVisible(True)
         self.retry_hotkey_button.setVisible(True)
         self.retry_hotkey_button.setEnabled(True)
         self._hotkey_hint_timer.stop()
@@ -1892,15 +2015,19 @@ class MainWindow(QMainWindow):
         self.hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
         self.gesture_hotkey_label.setText("下滑：正在注册…")
         self.gesture_hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
+        self.boss_hotkey_label.setText("老板键：正在注册…")
+        self.boss_hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
         manager.start(
             self.controller.config.hotkey_preferred,
             self.controller.config.swipe_hotkey_preferred,
+            self.controller.config.boss_hotkey_preferred,
         )
 
     def _on_windows_hotkey_status(self, binding: str, state: str, detail: str) -> None:
         is_lock = binding == "lock"
-        label = self.hotkey_label if is_lock else self.gesture_hotkey_label
-        prefix = "锁屏" if is_lock else "下滑"
+        is_boss = binding == "boss"
+        label = self.hotkey_label if is_lock else (self.boss_hotkey_label if is_boss else self.gesture_hotkey_label)
+        prefix = "锁屏" if is_lock else ("老板键" if is_boss else "下滑")
         if state == "starting":
             label.setText(f"{prefix}：正在注册…")
             label.setToolTip("正在向 Windows 注册全局快捷键。")
@@ -1910,6 +2037,8 @@ class MainWindow(QMainWindow):
             if is_lock:
                 self._hotkey_display = display
                 self._last_hotkey_state = "input"
+            elif is_boss:
+                self._boss_hotkey_display = display
             else:
                 self._gesture_hotkey_display = display
             label.setText(f"{prefix}：{display}")
@@ -1964,6 +2093,26 @@ class MainWindow(QMainWindow):
         log.info("swipe hotkey uses evdev listener (%s)", self.gesture_hotkey.display)
         self.gesture_hotkey_label.setText(f"下滑：{self.gesture_hotkey.display}")
         self.gesture_hotkey_label.setToolTip("系统键盘监听，上滑切到下一个短视频")
+        return True
+
+    def _try_start_boss_hotkey(self) -> bool:
+        if not self.controller.config.input_hotkey_enabled:
+            self._boss_hotkey_active = False
+            self.boss_hotkey_label.setText("老板键：不可用")
+            self.boss_hotkey_label.setToolTip("未启用系统键盘监听")
+            return False
+        ok, message = self.boss_hotkey.start()
+        if not ok:
+            self._boss_hotkey_active = False
+            log.info("evdev boss hotkey unavailable: %s", message)
+            self.boss_hotkey_label.setText("老板键：不可用")
+            self.boss_hotkey_label.setToolTip(message)
+            return False
+        self._boss_hotkey_active = True
+        self._boss_hotkey_display = self.boss_hotkey.display
+        log.info("boss hotkey uses evdev listener (%s)", self.boss_hotkey.display)
+        self.boss_hotkey_label.setText(f"老板键：{self.boss_hotkey.display}")
+        self.boss_hotkey_label.setToolTip("系统键盘监听，按一次回桌面，再按一次返回上一个应用")
         return True
 
     def _on_hotkey_status(self, state: str, trigger: str, detail: str) -> None:
@@ -2031,6 +2180,7 @@ class MainWindow(QMainWindow):
             return
         lock_ok = self._try_start_input_hotkey()
         self._try_start_gesture_hotkey()
+        self._try_start_boss_hotkey()
         if lock_ok:
             return
         self.portal.start(self.controller.config.hotkey_preferred)
@@ -2049,17 +2199,26 @@ class MainWindow(QMainWindow):
         self.gesture_hotkey = InputHotkey(text, self)
         self.gesture_hotkey.activated.connect(self.controller.gesture_active)
 
+    def _replace_boss_hotkey(self, text: str) -> None:
+        old = self.boss_hotkey
+        old.stop()
+        old.deleteLater()
+        self.boss_hotkey = InputHotkey(text, self)
+        self.boss_hotkey.activated.connect(self.controller.boss_toggle_active)
+
     def edit_hotkey(self) -> None:
         """Open the recorder while the current global listener is paused."""
         self.show_window()
         old_text = self.controller.config.hotkey_preferred
         self._input_hotkey_active = False
         self._gesture_hotkey_active = False
+        self._boss_hotkey_active = False
         if self.windows_hotkeys is not None:
             self.windows_hotkeys.stop(join=True)
         else:
             self.input_hotkey.stop()
             self.gesture_hotkey.stop()
+            self.boss_hotkey.stop()
             self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
         self.hotkey_label.setText("正在修改锁屏快捷键…")
@@ -2068,8 +2227,11 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
             new_text = dialog.result_text
             if new_text != old_text:
-                if new_text == self.controller.config.swipe_hotkey_preferred:
-                    self.result_label.setText("锁屏快捷键不能和下滑快捷键相同。")
+                if new_text in (
+                    self.controller.config.swipe_hotkey_preferred,
+                    self.controller.config.boss_hotkey_preferred,
+                ):
+                    self.result_label.setText("锁屏快捷键不能和下滑/老板键快捷键相同。")
                 else:
                     old_config = self.controller.config.hotkey_preferred
                     self.controller.config.hotkey_preferred = new_text
@@ -2094,11 +2256,13 @@ class MainWindow(QMainWindow):
         old_text = self.controller.config.swipe_hotkey_preferred
         self._input_hotkey_active = False
         self._gesture_hotkey_active = False
+        self._boss_hotkey_active = False
         if self.windows_hotkeys is not None:
             self.windows_hotkeys.stop(join=True)
         else:
             self.input_hotkey.stop()
             self.gesture_hotkey.stop()
+            self.boss_hotkey.stop()
             self.portal.stop(join=True)
         self._hotkey_hint_timer.stop()
         self.gesture_hotkey_label.setText("正在修改下滑快捷键…")
@@ -2107,8 +2271,11 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
             new_text = dialog.result_text
             if new_text != old_text:
-                if new_text == self.controller.config.hotkey_preferred:
-                    self.result_label.setText("下滑快捷键不能和锁屏快捷键相同。")
+                if new_text in (
+                    self.controller.config.hotkey_preferred,
+                    self.controller.config.boss_hotkey_preferred,
+                ):
+                    self.result_label.setText("下滑快捷键不能和锁屏/老板键快捷键相同。")
                 else:
                     old_config = self.controller.config.swipe_hotkey_preferred
                     self.controller.config.swipe_hotkey_preferred = new_text
@@ -2125,6 +2292,50 @@ class MainWindow(QMainWindow):
                     display = new_hotkey.display if new_hotkey is not None else new_text
                     self._gesture_hotkey_display = display
                     self.result_label.setText(f"下滑快捷键已更新为 {display}。")
+        self.start_hotkeys()
+
+    def edit_boss_hotkey(self) -> None:
+        """Open the recorder for the boss-key toggle with all listeners paused."""
+        self.show_window()
+        old_text = self.controller.config.boss_hotkey_preferred
+        self._input_hotkey_active = False
+        self._gesture_hotkey_active = False
+        self._boss_hotkey_active = False
+        if self.windows_hotkeys is not None:
+            self.windows_hotkeys.stop(join=True)
+        else:
+            self.input_hotkey.stop()
+            self.gesture_hotkey.stop()
+            self.boss_hotkey.stop()
+            self.portal.stop(join=True)
+        self._hotkey_hint_timer.stop()
+        self.boss_hotkey_label.setText("正在修改老板键快捷键…")
+
+        dialog = HotkeyDialog(old_text, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
+            new_text = dialog.result_text
+            if new_text != old_text:
+                if new_text in (
+                    self.controller.config.hotkey_preferred,
+                    self.controller.config.swipe_hotkey_preferred,
+                ):
+                    self.result_label.setText("老板键快捷键不能和锁屏/下滑快捷键相同。")
+                else:
+                    old_config = self.controller.config.boss_hotkey_preferred
+                    self.controller.config.boss_hotkey_preferred = new_text
+                    try:
+                        save_config(self.controller.config)
+                    except ConfigError as exc:
+                        self.controller.config.boss_hotkey_preferred = old_config
+                        self.result_label.setText(f"保存老板键快捷键失败：{exc}")
+                        self.start_hotkeys()
+                        return
+                    if self.windows_hotkeys is None:
+                        self._replace_boss_hotkey(new_text)
+                    new_hotkey = parse_qt_hotkey(new_text)
+                    display = new_hotkey.display if new_hotkey is not None else new_text
+                    self._boss_hotkey_display = display
+                    self.result_label.setText(f"老板键快捷键已更新为 {display}。")
         self.start_hotkeys()
 
     # ---------------------------------------------------------------- system
@@ -2156,6 +2367,7 @@ class MainWindow(QMainWindow):
         else:
             self.input_hotkey.stop()
             self.gesture_hotkey.stop()
+            self.boss_hotkey.stop()
             self.portal.stop(join=True)
         self.controller.stop()
         if self.tray is not None:

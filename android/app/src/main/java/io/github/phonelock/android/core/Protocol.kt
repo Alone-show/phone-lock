@@ -42,7 +42,13 @@ object Protocol {
     const val STATUS_SYSTEM_DENIED = "system_denied"
 
     const val GESTURE_SWIPE_UP = "swipe_up"
+    const val ACTION_BOSS_TOGGLE = "boss_toggle"
     const val STATUS_SWIPED = "swiped"
+    const val STATUS_WENT_HOME = "went_home"
+    const val STATUS_RESUMED = "resumed"
+    const val STATUS_NO_PREVIOUS_APP = "no_previous_app"
+    const val STATUS_LAUNCH_FAILED = "launch_failed"
+    const val STATUS_ACTION_FAILED = "action_failed"
     const val STATUS_ACCESSIBILITY_REQUIRED = "accessibility_required"
     const val STATUS_GESTURE_FAILED = "gesture_failed"
 }

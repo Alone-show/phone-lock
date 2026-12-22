@@ -17,6 +17,7 @@ from phonelock.pairing import DeviceIdentity
 from phonelock.server import PairingServer
 from phonelock.windows_hotkey import (
     ERROR_HOTKEY_ALREADY_REGISTERED,
+    HOTKEY_ID_BOSS,
     HOTKEY_ID_LOCK,
     HOTKEY_ID_SWIPE,
     MOD_ALT,
@@ -215,24 +216,29 @@ def test_windows_hotkeys_register_activate_and_unregister() -> None:
     statuses: list[tuple[str, str, str]] = []
     locks: list[int] = []
     swipes: list[int] = []
+    bosses: list[int] = []
     manager.statusChanged.connect(lambda name, state, detail: statuses.append((name, state, detail)))
     manager.lockActivated.connect(lambda: locks.append(1))
     manager.swipeActivated.connect(lambda: swipes.append(1))
-    manager.start("CTRL+ALT+L", "CTRL+ALT+N")
+    manager.bossActivated.connect(lambda: bosses.append(1))
+    manager.start("CTRL+ALT+L", "CTRL+ALT+N", "CTRL+ALT+B")
     try:
-        _wait_for(app, lambda: len([s for s in statuses if s[1] == "registered"]) == 2)
+        _wait_for(app, lambda: len([s for s in statuses if s[1] == "registered"]) == 3)
         assert ("lock", "registered", "Ctrl+Alt+L") in statuses
         assert ("swipe", "registered", "Ctrl+Alt+N") in statuses
+        assert ("boss", "registered", "Ctrl+Alt+B") in statuses
         fake.press(HOTKEY_ID_LOCK)
         fake.press(HOTKEY_ID_SWIPE)
-        _wait_for(app, lambda: len(locks) == 1 and len(swipes) == 1)
+        fake.press(HOTKEY_ID_BOSS)
+        _wait_for(app, lambda: len(locks) == 1 and len(swipes) == 1 and len(bosses) == 1)
         assert fake.registered == {
             HOTKEY_ID_LOCK: (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4C),
             HOTKEY_ID_SWIPE: (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x4E),
+            HOTKEY_ID_BOSS: (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x42),
         }
     finally:
         manager.stop(join=True)
-    assert fake.unregistered == [HOTKEY_ID_LOCK, HOTKEY_ID_SWIPE]
+    assert fake.unregistered == [HOTKEY_ID_LOCK, HOTKEY_ID_SWIPE, HOTKEY_ID_BOSS]
     assert fake.registered == {}
 
 
@@ -244,7 +250,7 @@ def test_windows_hotkey_single_conflict_keeps_other_binding() -> None:
     swipes: list[int] = []
     manager.statusChanged.connect(lambda name, state, detail: statuses.append((name, state, detail)))
     manager.swipeActivated.connect(lambda: swipes.append(1))
-    manager.start("CTRL+ALT+L", "CTRL+ALT+N")
+    manager.start("CTRL+ALT+L", "CTRL+ALT+N", "CTRL+ALT+B")
     try:
         _wait_for(app, lambda: any(s[1] == "registered" for s in statuses) and any(s[0] == "lock" for s in statuses))
         lock_status = next(s for s in statuses if s[0] == "lock" and s[1] != "starting")
@@ -255,7 +261,7 @@ def test_windows_hotkey_single_conflict_keeps_other_binding() -> None:
         _wait_for(app, lambda: len(swipes) == 1)
     finally:
         manager.stop(join=True)
-    assert fake.unregistered == [HOTKEY_ID_SWIPE]
+    assert fake.unregistered == [HOTKEY_ID_SWIPE, HOTKEY_ID_BOSS]
 
 
 def test_windows_hotkey_invalid_configuration_is_reported() -> None:
@@ -264,7 +270,7 @@ def test_windows_hotkey_invalid_configuration_is_reported() -> None:
     manager = WindowsHotkeyManager(api=fake)
     statuses: list[tuple[str, str, str]] = []
     manager.statusChanged.connect(lambda name, state, detail: statuses.append((name, state, detail)))
-    manager.start("CTRL+NOTAKEY", "CTRL+ALT+N")
+    manager.start("CTRL+NOTAKEY", "CTRL+ALT+N", "CTRL+ALT+B")
     try:
         _wait_for(
             app,
@@ -285,11 +291,11 @@ def test_windows_hotkey_rebind_replaces_registrations() -> None:
     manager = WindowsHotkeyManager(api=fake)
     statuses: list[tuple[str, str, str]] = []
     manager.statusChanged.connect(lambda name, state, detail: statuses.append((name, state, detail)))
-    manager.start("CTRL+ALT+L", "CTRL+ALT+N")
+    manager.start("CTRL+ALT+L", "CTRL+ALT+N", "CTRL+ALT+B")
     try:
-        _wait_for(app, lambda: len([s for s in statuses if s[1] == "registered"]) == 2)
-        manager.start("CTRL+ALT+K", "CTRL+ALT+N")
-        _wait_for(app, lambda: len([s for s in statuses if s[1] == "registered"]) == 4)
+        _wait_for(app, lambda: len([s for s in statuses if s[1] == "registered"]) == 3)
+        manager.start("CTRL+ALT+K", "CTRL+ALT+N", "CTRL+ALT+B")
+        _wait_for(app, lambda: len([s for s in statuses if s[1] == "registered"]) == 6)
         assert fake.registered[HOTKEY_ID_LOCK][1] == 0x4B
     finally:
         manager.stop(join=True)

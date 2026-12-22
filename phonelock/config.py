@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from .constants import DEFAULT_HOTKEY, DEFAULT_SWIPE_HOTKEY
+from .constants import DEFAULT_BOSS_HOTKEY, DEFAULT_HOTKEY, DEFAULT_SWIPE_HOTKEY
 from .errors import ConfigError
 from .paths import config_file
 from .storage import atomic_write_json, read_json
@@ -21,6 +21,7 @@ class AppConfig:
     active_phone_id: str | None = None
     hotkey_preferred: str = DEFAULT_HOTKEY
     swipe_hotkey_preferred: str = DEFAULT_SWIPE_HOTKEY
+    boss_hotkey_preferred: str = DEFAULT_BOSS_HOTKEY
     input_hotkey_enabled: bool = True
 
     def to_dict(self) -> dict[str, object]:
@@ -31,6 +32,7 @@ class AppConfig:
             "active_phone_id": self.active_phone_id,
             "hotkey_preferred": self.hotkey_preferred,
             "swipe_hotkey_preferred": self.swipe_hotkey_preferred,
+            "boss_hotkey_preferred": self.boss_hotkey_preferred,
             "input_hotkey_enabled": self.input_hotkey_enabled,
         }
 
@@ -48,6 +50,7 @@ def _validate(data: object) -> AppConfig:
     active = data.get("active_phone_id")
     hotkey = data.get("hotkey_preferred", DEFAULT_HOTKEY)
     swipe_hotkey = data.get("swipe_hotkey_preferred", DEFAULT_SWIPE_HOTKEY)
+    boss_hotkey = data.get("boss_hotkey_preferred", DEFAULT_BOSS_HOTKEY)
     input_hotkey = data.get("input_hotkey_enabled", True)
     if not valid_device_id(device_id):
         raise ConfigError("config.json 的 device_id 无效")
@@ -61,12 +64,15 @@ def _validate(data: object) -> AppConfig:
         raise ConfigError("config.json 的 hotkey_preferred 无效")
     if not isinstance(swipe_hotkey, str) or not swipe_hotkey:
         raise ConfigError("config.json 的 swipe_hotkey_preferred 无效")
+    if not isinstance(boss_hotkey, str) or not boss_hotkey:
+        raise ConfigError("config.json 的 boss_hotkey_preferred 无效")
     return AppConfig(
         device_id=str(device_id),
         device_name=clip_utf8(device_name),
         active_phone_id=active,
         hotkey_preferred=hotkey,
         swipe_hotkey_preferred=swipe_hotkey,
+        boss_hotkey_preferred=boss_hotkey,
         input_hotkey_enabled=input_hotkey,
     )
 

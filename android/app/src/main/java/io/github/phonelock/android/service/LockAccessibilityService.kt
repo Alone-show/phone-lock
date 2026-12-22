@@ -6,9 +6,11 @@ import android.accessibilityservice.GestureDescription
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
@@ -19,19 +21,38 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import io.github.phonelock.android.core.Protocol
 
 /**
- * Optional lock path that simulates the power button with GLOBAL_ACTION_LOCK_SCREEN.
- * It never reads window content; the service is only used to request a screen lock.
+ * Optional accessibility actions: lock, swipe, and the boss-key home/return toggle.
+ * It never reads window content.
  */
 class LockAccessibilityService : AccessibilityService() {
+    private val bossState = BossKeyState()
+    @Volatile
+    private var homePackages: Set<String> = emptySet()
+    private var homePackagesLoaded = false
+    private val launchableCache = mutableMapOf<String, Boolean>()
+
     override fun onServiceConnected() {
         instance = this
+        loadHomePackages()
         LockAccessibility.refresh(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally empty: no screen content or user input is inspected.
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName || pkg == SYSTEM_UI_PACKAGE) return
+        if (!homePackagesLoaded) loadHomePackages()
+        if (pkg in homePackages) {
+            bossState.onHome(event.eventTime)
+            return
+        }
+        val launchable = launchableCache.getOrPut(pkg) {
+            packageManager.getLaunchIntentForPackage(pkg) != null
+        }
+        if (launchable) bossState.onForegroundApp(pkg, event.eventTime)
     }
 
     override fun onInterrupt() = Unit
@@ -58,12 +79,7 @@ class LockAccessibilityService : AccessibilityService() {
     }
 
     private fun performSwipeUp(): Boolean {
-        val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
-        } else {
-            val metrics = resources.displayMetrics
-            Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
-        }
+        val bounds = currentWindowBounds() ?: return false
         val width = bounds.width().toFloat()
         val height = bounds.height().toFloat()
         if (width <= 0f || height <= 0f) return false
@@ -77,6 +93,20 @@ class LockAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 260)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureAndWait(gesture)
+    }
+
+    private fun currentWindowBounds(): Rect? {
+        val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+        } else {
+            val metrics = resources.displayMetrics
+            Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+        }
+        return bounds.takeIf { it.width() > 0 && it.height() > 0 }
+    }
+
+    private fun dispatchGestureAndWait(gesture: GestureDescription, timeoutMs: Long = 1_500): Boolean {
         val latch = CountDownLatch(1)
         val completed = AtomicBoolean(false)
         val callback = object : GestureResultCallback() {
@@ -95,11 +125,75 @@ class LockAccessibilityService : AccessibilityService() {
             false
         }
         if (!dispatched) return false
-        latch.await(1_500, TimeUnit.MILLISECONDS)
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         return completed.get()
     }
 
+    private fun resumeFromRecents(): Boolean {
+        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) return false
+        // Let the recents animation settle, then tap the most recent card at the screen center.
+        SystemClock.sleep(450)
+        val bounds = currentWindowBounds() ?: return false
+        val x = bounds.exactCenterX()
+        val y = bounds.top + bounds.height() * 0.48f
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 80)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGestureAndWait(gesture)
+    }
+
+    private fun loadHomePackages() {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val infos = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentActivities(
+                    homeIntent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_ALL)
+            }
+        } catch (exc: Exception) {
+            emptyList()
+        }
+        val packages = infos.map { it.activityInfo.packageName }.toMutableSet()
+        val defaultHome = packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        defaultHome?.activityInfo?.packageName?.let { packages.add(it) }
+        homePackages = packages
+        homePackagesLoaded = true
+    }
+
+    fun bossToggle(): String {
+        val action = bossState.nextToggle()
+        return when (action.decision) {
+            BossKeyState.Decision.GO_HOME -> {
+                if (performGlobalAction(GLOBAL_ACTION_HOME)) {
+                    bossState.markHome(SystemClock.uptimeMillis())
+                    Protocol.STATUS_WENT_HOME
+                } else {
+                    Protocol.STATUS_ACTION_FAILED
+                }
+            }
+            BossKeyState.Decision.RESUME -> {
+                action.packageName ?: return Protocol.STATUS_NO_PREVIOUS_APP
+                if (resumeFromRecents()) {
+                    bossState.markResumed(SystemClock.uptimeMillis())
+                    Protocol.STATUS_RESUMED
+                } else {
+                    Protocol.STATUS_LAUNCH_FAILED
+                }
+            }
+            BossKeyState.Decision.NONE -> Protocol.STATUS_NO_PREVIOUS_APP
+        }
+    }
+
     companion object {
+        private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+
         @Volatile
         private var instance: LockAccessibilityService? = null
 
@@ -110,6 +204,9 @@ class LockAccessibilityService : AccessibilityService() {
 
         /** Swipe from lower to upper screen, matching the next-video gesture in short-video apps. */
         fun swipeUp(): Boolean = instance?.performSwipeUp() == true
+
+        /** Boss key: go home when in an app, or return to the last launchable app when at home. */
+        fun bossToggle(): String = instance?.bossToggle() ?: Protocol.STATUS_ACCESSIBILITY_REQUIRED
     }
 }
 

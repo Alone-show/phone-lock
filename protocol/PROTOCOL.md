@@ -123,16 +123,18 @@ confirm_mac = HMAC-SHA256(pair_key, "phonelock/v1/confirm" || lp(SHA-256(T)))
 
 `nonce` 每次连接重新生成、连接结束即失效，因此不需要比较两端时钟。服务端可以对异常请求限速并在超时后断开。
 
-## 6. 短视频下滑
+## 6. 设备动作（短视频下滑 / 老板键）
 
-只有电脑向手机发起。它和锁屏共用 `pair_key`、TCP 53320 与配对流程，但使用独立的 HMAC 标签，锁屏的 `lock_commit` 不能重放到手势请求上。
+只有电脑向手机发起。它和锁屏共用 `pair_key`、TCP 53320 与配对流程，但使用独立的 HMAC 标签，锁屏的 `lock_commit` 不能重放到动作请求上。
 
 1. 电脑发送：
    ```json
    {"v":1,"type":"gesture_begin","pc_id":"...","phone_id":"...",
     "request_id":"<b64>","gesture":"swipe_up"}
    ```
-   当前唯一支持的 `gesture` 是 `swipe_up`：手指从屏幕下方滑到上方，对应短视频的“下一个”。
+   `gesture` 支持两个值：
+   - `swipe_up`：手指从屏幕下方滑到上方，对应短视频的“下一个”。
+   - `boss_toggle`：老板键。手机在普通 App 里时记录最近一个可启动 App 的包名并回桌面；已在桌面时，打开最近任务并点击最上层卡片返回。返回只依赖最近一个可启动 App 的包名，不读取屏幕内容。
 2. 手机查配对记录并确认 `phone_id` 是自己；未知/不匹配时回复 `gesture_reject`（`reason=unknown_peer`）。否则生成随机 `nonce` 并回复：
    ```json
    {"v":1,"type":"gesture_challenge","request_id":"<b64>","nonce":"<b64>"}
@@ -148,8 +150,8 @@ confirm_mac = HMAC-SHA256(pair_key, "phonelock/v1/confirm" || lp(SHA-256(T)))
    ```
 4. 手机常量时间验证 `tag`。不通过就关闭连接，不执行手势，也不返回带签名的结果。通过后检查可选的“兼容”无障碍服务：
    - 服务未连接：`accessibility_required`；
-   - 已连接但系统没有完成手势：`gesture_failed`；
-   - 手势完成：`swiped`。
+   - `swipe_up`：系统没有完成手势为 `gesture_failed`，完成为 `swiped`；
+   - `boss_toggle`：回桌面成功为 `went_home`，恢复 App 成功为 `resumed`；没有可返回的 App 为 `no_previous_app`；启动失败为 `launch_failed`；系统没有执行回桌面为 `action_failed`。
    回复：
    ```json
    {"v":1,"type":"gesture_result","request_id":"<b64>","gesture":"swipe_up",
@@ -160,14 +162,14 @@ confirm_mac = HMAC-SHA256(pair_key, "phonelock/v1/confirm" || lp(SHA-256(T)))
        "phonelock/v1/gesture-result" || lp(pc_id) || lp(phone_id) ||
        lp(request_id) || lp(nonce) || lp(gesture) || lp(status))
    ```
-5. 电脑验证 `request_id`、`gesture` 和 `result_tag`。只有 `status == "swiped"` 且 HMAC 正确才算成功。
+5. 电脑验证 `request_id`、`gesture` 和 `result_tag`。`swipe_up` 只有 `status == "swiped"` 且 HMAC 正确才算成功；`boss_toggle` 只有 `went_home` 或 `resumed` 且 HMAC 正确才算成功。
 
-手势通过 Android 无障碍服务 `dispatchGesture` 执行；该服务不读取窗口内容。手势只能在手机屏幕点亮且位于短视频界面时产生预期效果，否则可能返回 `gesture_failed` 或滑到别的位置。
+下滑通过 Android 无障碍服务 `dispatchGesture` 执行；该服务不读取窗口内容。手势只能在手机屏幕点亮且位于短视频界面时产生预期效果，否则可能返回 `gesture_failed` 或滑到别的位置。老板键需要无障碍服务保持连接，手机只记录最近一个可启动 App 的包名；返回时通过最近任务卡片，具体界面由手机厂商的桌面决定。
 
 ## 7. 安全边界
 
 - 威胁模型针对同一局域网内的其他设备。配对码由两端用户核对，用于发现中间人；之后锁屏/手势请求由 `pair_key` 的 HMAC 认证，未配对设备不能触发。
 - 不加密发现公告、锁屏或手势报文内容。锁屏/手势不是敏感数据；协议不传输消息、文件、密码或解锁能力。
-- 手势使用独立的标签；只有已配对电脑能触发。手势本身不会锁屏或解锁手机。
+- 动作使用独立的标签；只有已配对电脑能触发。动作本身不会锁屏或解锁手机。老板键请求不包含、也不返回 App 包名，包名只保存在手机内存中用于一次返回。
 - V1 没有前向保密：`pair_key` 一旦泄露，之前抓到的锁屏流量中若含有可重放的挑战，理论上需要同时知道手机每次的新随机数；挑战不会复用。重新配对会替换密钥。
 - 协议只使用成熟原语（P-256 ECDH、SHA-256、HKDF-SHA256、HMAC-SHA256），不自定义密码算法。Python 与 Kotlin 实现必须通过同一组 `protocol/test-vectors.json`。

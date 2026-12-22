@@ -90,3 +90,31 @@ def test_shared_gesture_vector() -> None:
             )
             == expected
         )
+
+
+def test_shared_boss_vector() -> None:
+    boss = VECTORS["boss"]
+    key = b64d(boss["pair_key_b64"])
+    request_id = b64d(boss["request_id_b64"])
+    challenge = b64d(boss["challenge_b64"])
+    name = boss["gesture"]
+    assert name == "boss_toggle"
+    assert (
+        b64e(gesture_tag(key, boss["pc_id"], boss["phone_id"], request_id, challenge, name))
+        == boss["gesture_tag_b64"]
+    )
+    for status, expected in boss["result_tags_b64"].items():
+        assert (
+            b64e(
+                gesture_result_tag(
+                    key,
+                    boss["pc_id"],
+                    boss["phone_id"],
+                    request_id,
+                    challenge,
+                    name,
+                    status,
+                )
+            )
+            == expected
+        )

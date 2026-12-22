@@ -51,5 +51,22 @@
       "accessibility_required": "6GCVkTs4Bnv84egpoW6kZVPiegueARZ0dB+Dx3cdGfA=",
       "gesture_failed": "EFMi+K61NQkMYMu0M+M1KGwxqZ7xkRLUg8XoAOH3Pp0="
     }
+  },
+  "boss": {
+    "pair_key_b64": "Rd3d5iJlUUaTZy/TEa1lnx3R8piw1nULAYLpTvecs0Q=",
+    "pc_id": "pc-11111111-1111-4111-8111-111111111111",
+    "phone_id": "phone-22222222-2222-4222-8222-222222222222",
+    "request_id_b64": "ICEiIyQlJicoKSorLC0uLw==",
+    "challenge_b64": "MDEyMzQ1Njc4OTo7PD0+Pw==",
+    "gesture": "boss_toggle",
+    "gesture_tag_b64": "Gdm+9E5AOh5r/nTn0O0PCCyU362mcImZ67AXT+GkdW0=",
+    "result_tags_b64": {
+      "went_home": "UtHpeTmxoi3XI/AHCQRZy7L2U95E1r1diMle4JKP7pc=",
+      "resumed": "j1v80ycsduFATM7nVCdXmkbwTQ8k1GAFV+4MI5nVfO4=",
+      "no_previous_app": "z5/S3mtoS0DLUiXRABCgOXBX3EyfooQiUu72WGtlJ3w=",
+      "launch_failed": "G5umNTS6AEljfIMeRkwgHycbZ83uHcY9mh/ryQeRgWU=",
+      "action_failed": "3l0+MG+03Ul4O0EJo1GB7nNm1+siWjHUzdJRFAIowC8=",
+      "accessibility_required": "o3UAuOp1RG9nvu5KPcb722OvUzX4y9dT9ukFONMpwbw="
+    }
   }
 }
