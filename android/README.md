@@ -52,6 +52,8 @@ GitHub Actions 的 `Release` 流程会在推送 `v*` 标签后使用仓库 secre
 
 无障碍服务配置声明 `canRetrieveWindowContent="false"`、`canPerformGestures="true"`，只接收窗口状态变化事件但不处理，不读取屏幕内容。Android 13+ 侧载应用可能需要在“应用信息”里允许“受限设置”后才能开启无障碍服务。
 
+在 vivo 上点“无障碍设置”会直接打开“快捷锁屏”的无障碍详情页；其他系统回退到无障碍列表。无障碍开关和“允许”安全提示必须由用户手动确认，App 不能绕过。开启后 App 会在 10 秒内自动刷新绑定状态，也可点“重新检测”。
+
 ## 短视频下滑
 
 `GestureRequestHandler` 处理电脑发起的 `gesture_begin` 请求，使用与锁屏相同但标签独立的 HMAC 挑战-应答。认证通过后调用 `LockAccessibilityService.swipeUp()`，通过 `dispatchGesture` 在屏幕中央从下往上滑一次；服务未连接返回 `accessibility_required`，系统未完成手势返回 `gesture_failed`，成功返回 `swiped`。下滑不会锁屏或解锁。

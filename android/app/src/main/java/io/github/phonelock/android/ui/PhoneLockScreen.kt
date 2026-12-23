@@ -75,6 +75,7 @@ import io.github.phonelock.android.core.Protocol
 import io.github.phonelock.android.data.PairedPeer
 import io.github.phonelock.android.net.localIpv4Addresses
 import io.github.phonelock.android.service.LockAccessibility
+import io.github.phonelock.android.service.LockAccessibilityService
 import io.github.phonelock.android.service.LockForegroundService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -132,6 +133,21 @@ fun PhoneLockScreen(controller: AppController) {
     val adbState by AdbBossManager.state.collectAsStateWithLifecycle()
     var showAdbPairDialog by rememberSaveable { mutableStateOf(false) }
     var adbPairingCode by rememberSaveable { mutableStateOf("") }
+    var accessibilityWaitExpired by remember { mutableStateOf(false) }
+    var accessibilityCheckTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(accessibility.enabled, accessibility.connected, accessibilityCheckTick) {
+        accessibilityWaitExpired = false
+        if (accessibility.enabled && !accessibility.connected) {
+            var attempts = 0
+            while (attempts < 20 && !LockAccessibility.state.value.connected) {
+                delay(500)
+                LockAccessibility.refresh(context)
+                attempts++
+            }
+            accessibilityWaitExpired = !LockAccessibility.state.value.connected
+        }
+    }
 
     val localIps by produceState(initialValue = emptyList<String>()) {
         while (true) {
@@ -218,7 +234,11 @@ fun PhoneLockScreen(controller: AppController) {
         openSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
     val onAccessibilityFix: () -> Unit = {
-        openSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        openAccessibilitySettings(context)
+    }
+    val onAccessibilityRefresh: () -> Unit = {
+        accessibilityCheckTick++
+        LockAccessibility.refresh(context)
     }
     val onAdbPair: () -> Unit = {
         AdbPairingService.start(context)
@@ -262,8 +282,10 @@ fun PhoneLockScreen(controller: AppController) {
                 CompatibilityCard(
                     enabled = compatibilityMode,
                     accessibility = accessibility,
+                    waitExpired = accessibilityWaitExpired,
                     onToggle = onCompatibilityToggle,
                     onOpenSettings = onAccessibilityFix,
+                    onRefresh = onAccessibilityRefresh,
                 )
             }
             item {
@@ -553,8 +575,10 @@ private fun ServiceCard(
 private fun CompatibilityCard(
     enabled: Boolean,
     accessibility: LockAccessibility.State,
+    waitExpired: Boolean,
     onToggle: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     SectionCard(title = "兼容") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -562,7 +586,8 @@ private fun CompatibilityCard(
                 Text(
                     text = when {
                         accessibility.enabled && accessibility.connected -> "无障碍已连接"
-                        accessibility.enabled -> "无障碍等待连接"
+                        accessibility.enabled && waitExpired -> "无障碍已开启，但尚未连接"
+                        accessibility.enabled -> "已开启，等待系统连接…"
                         else -> "无障碍未开启"
                     },
                     style = MaterialTheme.typography.bodyLarge,
@@ -576,11 +601,28 @@ private fun CompatibilityCard(
             }
             Switch(checked = enabled, onCheckedChange = onToggle)
         }
-        OutlinedButton(
-            onClick = onOpenSettings,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        if (accessibility.enabled && waitExpired) {
+            Text(
+                text = "请检查系统无障碍开关，然后点“重新检测”。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("无障碍设置")
+            OutlinedButton(
+                onClick = onOpenSettings,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text("无障碍设置")
+            }
+            if (accessibility.enabled && !accessibility.connected) {
+                TextButton(onClick = onRefresh) {
+                    Text("重新检测")
+                }
+            }
         }
     }
 }
@@ -867,6 +909,33 @@ private fun PairingDialog(
             TextButton(onClick = onDecline) { Text("拒绝") }
         },
     )
+}
+
+private fun openAccessibilitySettings(context: Context) {
+    if (Build.MANUFACTURER.equals("vivo", ignoreCase = true)) {
+        val component = ComponentName(context, LockAccessibilityService::class.java)
+        val direct = Intent()
+            .setComponent(
+                ComponentName(
+                    "com.android.settings",
+                    "com.vivo.settings.VivoSubSettings",
+                ),
+            )
+            .putExtra(
+                ":settings:show_fragment",
+                "com.android.settings.accessibility.AccessibilityDetailsSettingsFragment",
+            )
+            .putExtra(":settings:show_fragment_title", "快捷锁屏")
+            .putExtra(Intent.EXTRA_COMPONENT_NAME, component.flattenToString())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(direct)
+            return
+        } catch (exc: Exception) {
+            // Fall through to the public accessibility list.
+        }
+    }
+    openSettings(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
 }
 
 private fun openSettings(context: Context, intent: Intent) {
