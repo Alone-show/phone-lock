@@ -124,7 +124,7 @@ phonelock-cli.exe --version
 ```powershell
 python -m pip install -e ".[dev,windows-build]"
 python -m pytest -q
-powershell -ExecutionPolicy Bypass -File .\scripts\build_windows.ps1 -Version 1.0.6
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows.ps1 -Version 1.0.7
 ```
 
 - 构建产物在 `dist/`：`PhoneLock-Setup-<版本>-x64.exe` 与 `PhoneLock-<版本>-windows-x64.zip`。

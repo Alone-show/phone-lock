@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phonelock"
-version = "1.0.6"
+version = "1.0.7"
 description = "Lock an Android phone from a Windows or Linux desktop over the local network"
 requires-python = ">=3.11"
 dependencies = [
