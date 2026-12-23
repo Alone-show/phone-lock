@@ -32,6 +32,7 @@ ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 HOTKEY_ID_LOCK = 1
 HOTKEY_ID_SWIPE = 2
 HOTKEY_ID_BOSS = 3
+HOTKEY_ID_CUSTOM_BASE = 100
 
 _VK_BY_LABEL: dict[str, int] = {
     "Esc": 0x1B,
@@ -198,12 +199,17 @@ class _Win32Api:
 
 
 class WindowsHotkeyManager(QObject):
-    """Register lock/swipe/boss chords and report their state from a worker thread."""
+    """Register configured chords and report their state from a worker thread.
+
+    Custom actions reuse the same Win32 hotkey thread.  Their action IDs are
+    mapped to stable numeric Win32 hotkey IDs only for the lifetime of a run.
+    """
 
     lockActivated = Signal()
     swipeActivated = Signal()
     bossActivated = Signal()
-    statusChanged = Signal(str, str, str)  # binding ("lock"/"swipe"/"boss"), state, detail
+    activated = Signal(str)  # action id ("lock"/"swipe"/"boss"/custom id)
+    statusChanged = Signal(str, str, str)  # action id, state, detail
 
     def __init__(self, parent: QObject | None = None, *, api: object | None = None) -> None:
         super().__init__(parent)
@@ -219,14 +225,29 @@ class WindowsHotkeyManager(QObject):
         thread = self._thread
         return thread is not None and thread.is_alive()
 
-    def start(self, lock_text: str, swipe_text: str, boss_text: str) -> None:
+    def start(
+        self,
+        lock_text: str,
+        swipe_text: str,
+        boss_text: str,
+        custom_bindings: dict[str, str] | None = None,
+    ) -> None:
+        bindings = {
+            "lock": lock_text,
+            "swipe": swipe_text,
+            "boss": boss_text,
+        }
+        if custom_bindings:
+            bindings.update(custom_bindings)
+        self.start_bindings(bindings)
+
+    def start_bindings(self, bindings: dict[str, str]) -> None:
         if self.running:
             self.stop(join=True)
         self._stop.clear()
-        self._bindings = {"lock": lock_text, "swipe": swipe_text, "boss": boss_text}
-        self.statusChanged.emit("lock", "starting", "")
-        self.statusChanged.emit("swipe", "starting", "")
-        self.statusChanged.emit("boss", "starting", "")
+        self._bindings = dict(bindings)
+        for action_id in self._bindings:
+            self.statusChanged.emit(action_id, "starting", "")
         self._thread = threading.Thread(
             target=self._run,
             args=(dict(self._bindings),),
@@ -262,9 +283,10 @@ class WindowsHotkeyManager(QObject):
                 api = _Win32Api()
             except Exception as exc:  # noqa: BLE001
                 log.warning("Windows hotkey API unavailable: %s", exc)
-                self.statusChanged.emit("lock", "unavailable", "无法访问 Windows 全局快捷键接口。")
-                self.statusChanged.emit("swipe", "unavailable", "无法访问 Windows 全局快捷键接口。")
-                self.statusChanged.emit("boss", "unavailable", "无法访问 Windows 全局快捷键接口。")
+                for action_id in bindings:
+                    self.statusChanged.emit(
+                        action_id, "unavailable", "无法访问 Windows 全局快捷键接口。"
+                    )
                 return
             self._api = api
         try:
@@ -274,16 +296,21 @@ class WindowsHotkeyManager(QObject):
                 self._thread_id = thread_id
             if self._stop.is_set():
                 return
+            fixed_ids = {
+                "lock": HOTKEY_ID_LOCK,
+                "swipe": HOTKEY_ID_SWIPE,
+                "boss": HOTKEY_ID_BOSS,
+            }
             registered: dict[int, str] = {}
-            definitions = (
-                ("lock", HOTKEY_ID_LOCK),
-                ("swipe", HOTKEY_ID_SWIPE),
-                ("boss", HOTKEY_ID_BOSS),
-            )
-            for name, hotkey_id in definitions:
+            custom_index = 0
+            for name, text in bindings.items():
+                hotkey_id = fixed_ids.get(name)
+                if hotkey_id is None:
+                    hotkey_id = HOTKEY_ID_CUSTOM_BASE + custom_index
+                    custom_index += 1
                 if self._stop.is_set():
                     break
-                binding = parse_windows_binding(bindings[name])
+                binding = parse_windows_binding(text)
                 if binding is None:
                     self.statusChanged.emit(name, "unavailable", "快捷键配置无法识别。")
                     continue
@@ -304,11 +331,15 @@ class WindowsHotkeyManager(QObject):
                 is_quit, hotkey_id = api.next_message()
                 if is_quit:
                     break
-                if hotkey_id == HOTKEY_ID_LOCK and hotkey_id in registered:
+                action_id = registered.get(hotkey_id)
+                if action_id is None:
+                    continue
+                self.activated.emit(action_id)
+                if action_id == "lock":
                     self.lockActivated.emit()
-                elif hotkey_id == HOTKEY_ID_SWIPE and hotkey_id in registered:
+                elif action_id == "swipe":
                     self.swipeActivated.emit()
-                elif hotkey_id == HOTKEY_ID_BOSS and hotkey_id in registered:
+                elif action_id == "boss":
                     self.bossActivated.emit()
             for hotkey_id in list(registered):
                 try:
@@ -318,9 +349,8 @@ class WindowsHotkeyManager(QObject):
                 registered.pop(hotkey_id, None)
         except Exception:
             log.exception("Windows hotkey worker failed")
-            self.statusChanged.emit("lock", "unavailable", "快捷键线程异常。")
-            self.statusChanged.emit("swipe", "unavailable", "快捷键线程异常。")
-            self.statusChanged.emit("boss", "unavailable", "快捷键线程异常。")
+            for action_id in bindings:
+                self.statusChanged.emit(action_id, "unavailable", "快捷键线程异常。")
         finally:
             with self._lock:
                 self._thread_id = None

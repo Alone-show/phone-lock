@@ -63,6 +63,8 @@ object Crypto {
     private val RESULT_LABEL = "phonelock/v1/result".toByteArray(Charsets.US_ASCII)
     private val GESTURE_LABEL = "phonelock/v1/gesture".toByteArray(Charsets.US_ASCII)
     private val GESTURE_RESULT_LABEL = "phonelock/v1/gesture-result".toByteArray(Charsets.US_ASCII)
+    private val COMMAND_LABEL = "phonelock/v1/command".toByteArray(Charsets.US_ASCII)
+    private val COMMAND_RESULT_LABEL = "phonelock/v1/command-result".toByteArray(Charsets.US_ASCII)
     private val RANDOM = SecureRandom()
 
     private val p256Params: ECParameterSpec by lazy {
@@ -262,6 +264,44 @@ object Crypto {
             lp(challenge) +
             lpText(gesture) +
             lpText(status),
+    )
+
+    fun commandTag(
+        pairKey: ByteArray,
+        pcId: String,
+        phoneId: String,
+        requestId: ByteArray,
+        challenge: ByteArray,
+        scriptHash: ByteArray,
+    ): ByteArray = hmacSha256(
+        pairKey,
+        COMMAND_LABEL +
+            lpText(pcId) +
+            lpText(phoneId) +
+            lp(requestId) +
+            lp(challenge) +
+            lp(scriptHash),
+    )
+
+    fun commandResultTag(
+        pairKey: ByteArray,
+        pcId: String,
+        phoneId: String,
+        requestId: ByteArray,
+        challenge: ByteArray,
+        scriptHash: ByteArray,
+        status: String,
+        exitCode: Int,
+    ): ByteArray = hmacSha256(
+        pairKey,
+        COMMAND_RESULT_LABEL +
+            lpText(pcId) +
+            lpText(phoneId) +
+            lp(requestId) +
+            lp(challenge) +
+            lp(scriptHash) +
+            lpText(status) +
+            lpText(exitCode.toString()),
     )
 
     private fun isP256(params: ECParameterSpec): Boolean {

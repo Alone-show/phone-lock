@@ -32,6 +32,8 @@ object Protocol {
     const val LOCK_CONNECT_TIMEOUT_MS = 3_000L
     const val GESTURE_TIMEOUT_MS = 5_000L
     const val ACCESSIBILITY_CONNECT_WAIT_MS = 1_500L
+    const val COMMAND_MAX_SCRIPT_BYTES = 8 * 1024
+    const val COMMAND_TIMEOUT_MS = 20_000L
 
     const val KIND_PC = "pc"
     const val KIND_PHONE = "phone"
@@ -51,6 +53,14 @@ object Protocol {
     const val STATUS_ACTION_FAILED = "action_failed"
     const val STATUS_ACCESSIBILITY_REQUIRED = "accessibility_required"
     const val STATUS_GESTURE_FAILED = "gesture_failed"
+
+    const val COMMAND_OK = "ok"
+    const val COMMAND_FAILED = "failed"
+    const val COMMAND_DISABLED = "commands_disabled"
+    const val COMMAND_ADB_REQUIRED = "adb_required"
+    const val COMMAND_BUSY = "busy"
+    const val COMMAND_TIMEOUT = "timeout"
+    const val COMMAND_EXECUTION_ERROR = "execution_error"
 }
 
 class ProtocolException(message: String) : Exception(message)

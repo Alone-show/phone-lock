@@ -1,6 +1,7 @@
 package io.github.phonelock.android
 
 import io.github.phonelock.android.core.Base64Codec
+import io.github.phonelock.android.core.CommandProtocol
 import io.github.phonelock.android.core.Crypto
 import io.github.phonelock.android.core.GestureProtocol
 import io.github.phonelock.android.core.LockProtocol
@@ -25,6 +26,7 @@ class ProtocolVectorsTest {
     private val lock: JSONObject = vectors.getJSONObject("lock")
     private val gesture: JSONObject = vectors.getJSONObject("gesture")
     private val boss: JSONObject = vectors.getJSONObject("boss")
+    private val command: JSONObject = vectors.getJSONObject("command")
 
     private fun b64(value: String): ByteArray = Base64.getDecoder().decode(value)
 
@@ -287,6 +289,66 @@ class ProtocolVectorsTest {
                 .put("request_id", Base64Codec.encode(ByteArray(16))),
         )
         assertNotNull(foreign)
+    }
+
+    @Test
+    fun commandTagsAndResultTagsMatchTheVector() {
+        val key = b64(command.getString("pair_key_b64"))
+        val pcId = command.getString("pc_id")
+        val phoneId = command.getString("phone_id")
+        val requestId = b64(command.getString("request_id_b64"))
+        val challenge = b64(command.getString("challenge_b64"))
+        val script = command.getString("script").toByteArray(Charsets.UTF_8)
+        assertEquals(command.getString("script_b64"), Base64Codec.encode(script))
+        assertEquals(
+            command.getString("script_sha256_b64"),
+            Base64Codec.encode(Crypto.sha256(script)),
+        )
+        assertEquals(
+            command.getString("command_tag_b64"),
+            Base64Codec.encode(
+                Crypto.commandTag(key, pcId, phoneId, requestId, challenge, Crypto.sha256(script))
+            ),
+        )
+        val results = command.getJSONObject("result_tags")
+        val labels = results.keys()
+        while (labels.hasNext()) {
+            val label = labels.next()
+            val parts = label.split(":", limit = 2)
+            val status = parts[0]
+            val exitCode = parts.getOrNull(1)?.toInt() ?: -1
+            val message = CommandProtocol.resultMessage(
+                key,
+                pcId,
+                phoneId,
+                requestId,
+                challenge,
+                Crypto.sha256(script),
+                status,
+                exitCode,
+            )
+            assertEquals("command_result", message.getString("type"))
+            assertEquals(status, message.getString("status"))
+            assertEquals(exitCode, message.getInt("exit_code"))
+            assertEquals(results.getString(label), message.getString("tag"))
+        }
+    }
+
+    @Test
+    fun commandBeginParsesValidScriptAndRejectsOversizedOrNulScript() {
+        fun begin(script: ByteArray) = JSONObject()
+            .put("type", "command_begin")
+            .put("pc_id", "pc-123")
+            .put("phone_id", "phone-123")
+            .put("request_id", Base64Codec.encode(ByteArray(16)))
+            .put("script", Base64Codec.encode(script))
+
+        val parsed = CommandProtocol.parseBegin(begin("echo 中文\n".toByteArray(Charsets.UTF_8)))
+        assertNotNull(parsed)
+        assertEquals("echo 中文\n", parsed!!.script)
+        assertNull(CommandProtocol.parseBegin(begin("x".repeat(Protocol.COMMAND_MAX_SCRIPT_BYTES + 1).toByteArray())))
+        assertNull(CommandProtocol.parseBegin(begin(byteArrayOf(101, 99, 104, 111, 0))))
+        assertNull(CommandProtocol.parseBegin(begin(byteArrayOf(0x20, 0x0a))))
     }
 
     private fun loadVectors(): JSONObject {

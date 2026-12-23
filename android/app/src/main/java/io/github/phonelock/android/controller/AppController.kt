@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import android.provider.Settings
 import io.github.phonelock.android.admin.AndroidDeviceLocker
+import io.github.phonelock.android.adb.AdbBossManager
 import io.github.phonelock.android.core.Base64Codec
 import io.github.phonelock.android.core.Crypto
 import io.github.phonelock.android.core.DeviceIdentity
@@ -14,6 +15,7 @@ import io.github.phonelock.android.core.ProtocolValidation
 import io.github.phonelock.android.data.PairedPeer
 import io.github.phonelock.android.data.PairingStore
 import io.github.phonelock.android.net.NetworkRuntime
+import io.github.phonelock.android.net.CommandDeviceState
 import io.github.phonelock.android.service.AndroidGesturePerformer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +104,12 @@ class AppController(private val app: Application) {
                 prefs.getBoolean(KEY_FINGERPRINT_MODE, false)
             },
             gestureState = AndroidGesturePerformer(app),
+            commandState = object : CommandDeviceState {
+                override fun commandsEnabled(): Boolean = AdbBossManager.state.value.commandsEnabled
+
+                override fun runScript(script: String): AdbBossManager.ShellResult =
+                    AdbBossManager.runScript(script)
+            },
             isAppVisible = { _appVisible.value },
             onPairingOutcome = { outcome -> handlePairingOutcome(outcome) },
             onIncomingPairingRejected = { reason -> handleIncomingRejected(reason) },

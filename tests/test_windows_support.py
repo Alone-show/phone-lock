@@ -302,6 +302,28 @@ def test_windows_hotkey_rebind_replaces_registrations() -> None:
     assert fake.registered == {}
 
 
+def test_windows_custom_hotkey_uses_dynamic_action_id() -> None:
+    app = _qapp()
+    fake = FakeWin32Api()
+    manager = WindowsHotkeyManager(api=fake)
+    activated: list[str] = []
+    manager.activated.connect(activated.append)
+    manager.start(
+        "CTRL+ALT+L",
+        "CTRL+ALT+N",
+        "CTRL+ALT+B",
+        custom_bindings={"cmd-1": "CTRL+ALT+W"},
+    )
+    try:
+        _wait_for(app, lambda: len(fake.registered) == 4)
+        assert fake.registered[100][1] == 0x57
+        fake.press(100)
+        _wait_for(app, lambda: activated == ["cmd-1"])
+    finally:
+        manager.stop(join=True)
+    assert fake.registered == {}
+
+
 def test_broadcast_address_helper() -> None:
     assert netif.broadcast_for("192.168.1.23", 24) == "192.168.1.255"
     assert netif.broadcast_for("192.168.1.23", 23) == "192.168.1.255"

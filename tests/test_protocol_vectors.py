@@ -7,6 +7,8 @@ from pathlib import Path
 from phonelock.crypto import (
     build_pair_transcript,
     confirm_mac,
+    command_result_tag,
+    command_tag,
     derive_pair_material,
     ecdh,
     gesture_result_tag,
@@ -114,6 +116,47 @@ def test_shared_boss_vector() -> None:
                     challenge,
                     name,
                     status,
+                )
+            )
+            == expected
+        )
+
+
+def test_shared_command_vector() -> None:
+    command = VECTORS["command"]
+    key = b64d(command["pair_key_b64"])
+    request_id = b64d(command["request_id_b64"])
+    challenge = b64d(command["challenge_b64"])
+    script = command["script"].encode("utf-8")
+    assert b64e(script) == command["script_b64"]
+    assert b64e(sha256(script)) == command["script_sha256_b64"]
+    assert (
+        b64e(
+            command_tag(
+                key,
+                command["pc_id"],
+                command["phone_id"],
+                request_id,
+                challenge,
+                sha256(script),
+            )
+        )
+        == command["command_tag_b64"]
+    )
+    for label, expected in command["result_tags"].items():
+        status, _, code = label.partition(":")
+        exit_code = int(code) if code else -1
+        assert (
+            b64e(
+                command_result_tag(
+                    key,
+                    command["pc_id"],
+                    command["phone_id"],
+                    request_id,
+                    challenge,
+                    sha256(script),
+                    status,
+                    exit_code,
                 )
             )
             == expected

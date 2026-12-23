@@ -245,6 +245,9 @@ fun PhoneLockScreen(controller: AppController) {
         adbPairingCode = ""
         showAdbPairDialog = true
     }
+    val onCommandsToggle: (Boolean) -> Unit = { enabled ->
+        AdbBossManager.setCommandsEnabled(enabled)
+    }
     val onCompatibilityToggle: (Boolean) -> Unit = { enable ->
         controller.setFingerprintMode(enable)
         if (enable && !accessibility.enabled) {
@@ -292,6 +295,7 @@ fun PhoneLockScreen(controller: AppController) {
                 AdbBossCard(
                     state = adbState,
                     onPair = onAdbPair,
+                    onCommandsToggle = onCommandsToggle,
                 )
             }
             if (!checklist.allDone) {
@@ -631,6 +635,7 @@ private fun CompatibilityCard(
 private fun AdbBossCard(
     state: AdbBossManager.State,
     onPair: () -> Unit,
+    onCommandsToggle: (Boolean) -> Unit,
 ) {
     SectionCard(title = "ADB 返回") {
         Text(
@@ -665,6 +670,26 @@ private fun AdbBossCard(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Text(if (state.paired) "重新配对" else "ADB 配对")
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "允许电脑执行自定义脚本",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = "脚本以 ADB shell 权限在高权限环境下执行；只应为可信的已配对电脑开启。默认关闭。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = state.commandsEnabled,
+                onCheckedChange = onCommandsToggle,
+            )
         }
     }
 }

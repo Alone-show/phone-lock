@@ -15,6 +15,7 @@ import select
 import struct
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
@@ -183,7 +184,7 @@ def validate_hotkey_safety(hotkey: Hotkey) -> str | None:
             "Up", "Down", "Left", "Right", "Home", "End", "PgUp", "PgDown",
         }
         if hotkey.key_label in typing_keys:
-            return "Shift 加字母、数字或编辑键会在正常打字时触发锁屏，请换成 F1–F12 等非编辑键。"
+            return "Shift 加字母、数字或编辑键会在正常打字时误触发，请换成 F1–F12 等非编辑键。"
     elif not tokens & strong_modifiers:
         return "快捷键至少需要包含 Ctrl、Alt、Shift 或 Win 之一，避免和正常输入冲突。"
     if is_windows():
@@ -389,17 +390,33 @@ class InputHotkey(QObject):
     """
 
     activated = Signal()
+    triggered = Signal(str)
 
-    def __init__(self, hotkey_text: str, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        hotkey_text: str | Mapping[str, str],
+        parent: QObject | None = None,
+    ) -> None:
         super().__init__(parent)
-        parsed = parse_hotkey(hotkey_text)
-        self.hotkey = parsed
-        self.display = parsed.display if parsed else hotkey_text
+        if isinstance(hotkey_text, str):
+            self._texts = {"default": hotkey_text}
+            parsed = parse_hotkey(hotkey_text)
+            self.hotkey: Hotkey | None = parsed
+            self.display = parsed.display if parsed else hotkey_text
+        else:
+            self._texts = dict(hotkey_text)
+            self.hotkey = None
+            self.display = ""
+        self._chords = {
+            action_id: chord
+            for action_id, text in self._texts.items()
+            if (chord := parse_hotkey(text)) is not None
+        }
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._paths: dict[str, int] = {}
-        self._devices: dict[int, ChordMatcher] = {}
+        self._devices: dict[int, dict[str, ChordMatcher]] = {}
 
     @property
     def running(self) -> bool:
@@ -409,7 +426,7 @@ class InputHotkey(QObject):
     def start(self) -> tuple[bool, str]:
         if self.running:
             return True, ""
-        if self.hotkey is None:
+        if not self._chords:
             return False, "快捷键配置无法识别"
         self._stop.clear()
         with self._lock:
@@ -441,7 +458,10 @@ class InputHotkey(QObject):
             except OSError:
                 continue
             self._paths[full] = fd
-            self._devices[fd] = ChordMatcher(self.hotkey)
+            self._devices[fd] = {
+                action_id: ChordMatcher(chord)
+                for action_id, chord in self._chords.items()
+            }
             current_paths.add(full)
             log.debug("listening for hotkey on %s", full)
         # Drop fds whose device node disappeared.
@@ -511,9 +531,14 @@ class InputHotkey(QObject):
                             if event_type != EV_KEY:
                                 continue
                             with self._lock:
-                                matcher = self._devices.get(fd)
-                            if matcher is not None and matcher.feed(code, value):
-                                self.activated.emit()
+                                matchers = self._devices.get(fd)
+                            if matchers is None:
+                                continue
+                            for action_id, matcher in matchers.items():
+                                if matcher.feed(code, value):
+                                    self.triggered.emit(action_id)
+                                    self.activated.emit()
+                                    break
                 if time.monotonic() >= next_scan:
                     self._rescan()
                     next_scan = time.monotonic() + 5.0

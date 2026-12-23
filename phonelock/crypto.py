@@ -29,6 +29,8 @@ LOCK_LABEL = b"phonelock/v1/lock"
 RESULT_LABEL = b"phonelock/v1/result"
 GESTURE_LABEL = b"phonelock/v1/gesture"
 GESTURE_RESULT_LABEL = b"phonelock/v1/gesture-result"
+COMMAND_LABEL = b"phonelock/v1/command"
+COMMAND_RESULT_LABEL = b"phonelock/v1/command-result"
 
 CURVE = ec.SECP256R1()
 
@@ -214,4 +216,46 @@ def gesture_result_tag(
         + lp(challenge)
         + lp_text(gesture)
         + lp_text(status),
+    )
+
+
+def command_tag(
+    pair_key: bytes,
+    pc_id: str,
+    phone_id: str,
+    request_id: bytes,
+    challenge: bytes,
+    script_hash: bytes,
+) -> bytes:
+    return hmac_sha256(
+        pair_key,
+        COMMAND_LABEL
+        + lp_text(pc_id)
+        + lp_text(phone_id)
+        + lp(request_id)
+        + lp(challenge)
+        + lp(script_hash),
+    )
+
+
+def command_result_tag(
+    pair_key: bytes,
+    pc_id: str,
+    phone_id: str,
+    request_id: bytes,
+    challenge: bytes,
+    script_hash: bytes,
+    status: str,
+    exit_code: int,
+) -> bytes:
+    return hmac_sha256(
+        pair_key,
+        COMMAND_RESULT_LABEL
+        + lp_text(pc_id)
+        + lp_text(phone_id)
+        + lp(request_id)
+        + lp(challenge)
+        + lp(script_hash)
+        + lp_text(status)
+        + lp_text(str(exit_code)),
     )

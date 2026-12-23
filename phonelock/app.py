@@ -39,11 +39,13 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QKeySequenceEdit,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QStyle,
     QSystemTrayIcon,
@@ -52,17 +54,28 @@ from PySide6.QtWidgets import (
 )
 
 from .autostart import AutostartStatus, detect_autostart, set_autostart
-from .config import AppConfig, load_config, save_config
+from .config import (
+    MAX_CUSTOM_ACTIONS,
+    AppConfig,
+    CustomAction,
+    clean_custom_name,
+    clean_custom_script,
+    load_config,
+    new_action_id,
+    save_config,
+)
 from .constants import (
     APP_ID,
     APP_NAME,
     APP_NAME_ZH,
+    COMMAND_TIMEOUT,
     CONTROL_PORT,
     KIND_PC,
     KIND_PHONE,
     LOCK_TIMEOUT,
     PAIR_TIMEOUT,
 )
+from .command import CommandOutcome, command_phone
 from .discovery import DiscoveryService, Peer
 from .errors import AutostartError, ConfigError, DiscoveryError
 from .gesture import GestureOutcome, boss_toggle_phone, gesture_phone
@@ -75,7 +88,7 @@ from .input_hotkey import (
 )
 from .lock import LockOutcome, lock_phone
 from .logging_setup import setup_logging
-from .messages import boss_message, gesture_message, lock_message, pair_message
+from .messages import boss_message, command_message, gesture_message, lock_message, pair_message
 from .pairing import (
     DeviceIdentity,
     PairPrompt,
@@ -217,6 +230,15 @@ class GestureReport:
     phone_name: str
 
 
+@dataclass(frozen=True)
+class CommandReport:
+    action_id: str
+    action_name: str
+    outcome: CommandOutcome
+    phone_id: str
+    phone_name: str
+
+
 class PairPromptHandle:
     """A blocking hand-off between a network worker and the Qt dialog."""
 
@@ -265,6 +287,8 @@ class PhoneLockController(QObject):
     gestureFinished = Signal(object)
     bossStarted = Signal(str)
     bossFinished = Signal(object)
+    customCommandStarted = Signal(str, str, str)
+    customCommandFinished = Signal(object)
     warning = Signal(str)
     stateChanged = Signal()
 
@@ -287,6 +311,7 @@ class PhoneLockController(QObject):
         self._lock_busy = False
         self._gesture_busy = False
         self._boss_busy = False
+        self._custom_busy: set[str] = set()
         self._threads: set[threading.Thread] = set()
         self._repair_active()
 
@@ -310,6 +335,10 @@ class PhoneLockController(QObject):
     def boss_busy(self) -> bool:
         with self._state_lock:
             return self._boss_busy
+
+    def custom_command_busy(self, action_id: str) -> bool:
+        with self._state_lock:
+            return action_id in self._custom_busy
 
     def _repair_active(self) -> None:
         peers = self.trust.peers()
@@ -683,6 +712,120 @@ class PhoneLockController(QObject):
         with self._state_lock:
             self._boss_busy = False
         self.bossFinished.emit(GestureReport(outcome, phone.device_id, phone.name))
+
+    # --------------------------------------------------------- custom commands
+    def custom_command_active(self, action_id: str) -> None:
+        action = next(
+            (item for item in self.config.custom_actions if item.action_id == action_id),
+            None,
+        )
+        if action is None:
+            return
+        with self._state_lock:
+            if action_id in self._custom_busy:
+                self.customCommandFinished.emit(
+                    CommandReport(
+                        action_id,
+                        action.name,
+                        CommandOutcome("already_running", -1, False),
+                        "",
+                        "",
+                    )
+                )
+                return
+            self._custom_busy.add(action_id)
+
+        phone = self.trust.get(self.config.active_phone_id) if self.config.active_phone_id else None
+        if phone is None:
+            self._finish_custom_immediately(action_id, action.name, "no_phone", "", "")
+            return
+
+        live = None
+        if self.discovery is not None:
+            live = next(
+                (
+                    peer
+                    for peer in self.discovery.snapshot()
+                    if peer.kind == KIND_PHONE and peer.device_id == phone.device_id
+                ),
+                None,
+            )
+        if live is not None:
+            host, port = live.host, live.port
+        elif phone.last_host and phone.last_port:
+            host, port = phone.last_host, phone.last_port
+        else:
+            self._finish_custom_immediately(
+                action_id, action.name, "offline", phone.device_id, phone.name
+            )
+            return
+
+        self.customCommandStarted.emit(action_id, action.name, phone.name)
+        self._spawn(self._custom_command_worker, action_id, action.name, action.script, phone, host, int(port))
+
+    def _finish_custom_immediately(
+        self,
+        action_id: str,
+        action_name: str,
+        status: str,
+        phone_id: str,
+        phone_name: str,
+    ) -> None:
+        with self._state_lock:
+            self._custom_busy.discard(action_id)
+        self.customCommandFinished.emit(
+            CommandReport(
+                action_id,
+                action_name,
+                CommandOutcome(status, -1, False),
+                phone_id,
+                phone_name,
+            )
+        )
+
+    def _custom_command_worker(
+        self,
+        action_id: str,
+        action_name: str,
+        script: str,
+        phone: TrustedPeer,
+        host: str,
+        port: int,
+    ) -> None:
+        started = time.monotonic()
+        try:
+            outcome = command_phone(
+                host,
+                port,
+                self.identity.device_id,
+                phone.device_id,
+                phone.pair_key,
+                script,
+                timeout=COMMAND_TIMEOUT,
+            )
+        except Exception:
+            log.exception("custom command worker failed")
+            outcome = CommandOutcome("unknown", -1, False)
+        if outcome.success:
+            try:
+                self.trust.set_last_address(phone.device_id, host, port)
+            except ConfigError as exc:
+                log.error("cannot persist address after custom command: %s", exc)
+        # Never log the script: it may contain credentials or private commands.
+        log.info(
+            "custom command %s to %s finished: status=%s exit_code=%s verified=%s elapsed=%.0fms",
+            action_id,
+            phone.device_id,
+            outcome.status,
+            outcome.exit_code,
+            outcome.verified,
+            (time.monotonic() - started) * 1000,
+        )
+        with self._state_lock:
+            self._custom_busy.discard(action_id)
+        self.customCommandFinished.emit(
+            CommandReport(action_id, action_name, outcome, phone.device_id, phone.name)
+        )
 
     # --------------------------------------------------------------- threads
     def _spawn(self, target, *args) -> None:
@@ -1191,6 +1334,120 @@ def autostart_status_text(status: AutostartStatus) -> str:
     return status.detail or "无法检测登录自启动状态。"
 
 
+class CustomCommandDialog(QDialog):
+    """Collect the three user-facing fields for one custom command."""
+
+    def __init__(
+        self,
+        action: CustomAction | None,
+        *,
+        pause_hotkeys,
+        resume_hotkeys,
+        validate_hotkey,
+        validate_name,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._pause_hotkeys = pause_hotkeys
+        self._resume_hotkeys = resume_hotkeys
+        self._validate_hotkey = validate_hotkey
+        self._validate_name = validate_name
+        self.setWindowTitle("编辑自定义命令" if action is not None else "添加自定义命令")
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        self.result_name = ""
+        self.result_hotkey = ""
+        self.result_script = ""
+        self._hotkey_text = action.hotkey if action is not None else ""
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+        title = QLabel("名称")
+        layout.addWidget(title)
+        self.name_edit = QLineEdit(action.name if action is not None else "")
+        self.name_edit.setPlaceholderText("例如：打开微信")
+        self.name_edit.setMaxLength(32)
+        layout.addWidget(self.name_edit)
+
+        layout.addWidget(QLabel("全局快捷键"))
+        hotkey_row = QHBoxLayout()
+        self.hotkey_label = QLabel(self._hotkey_display())
+        self.hotkey_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.record_button = QPushButton("录制快捷键…")
+        self.record_button.clicked.connect(self._record_hotkey)
+        hotkey_row.addWidget(self.hotkey_label, 1)
+        hotkey_row.addWidget(self.record_button)
+        layout.addLayout(hotkey_row)
+
+        layout.addWidget(QLabel("sh 脚本（可多行）"))
+        self.script_edit = QPlainTextEdit(action.script if action is not None else "")
+        self.script_edit.setPlaceholderText("例如：\nam start -n com.example.app/.MainActivity\n")
+        self.script_edit.setMinimumHeight(150)
+        layout.addWidget(self.script_edit)
+        warning = QLabel(
+            "脚本会通过回环 ADB 以 shell 权限在手机上执行。仅填写可信内容；"
+            "脚本以明文保存在这台电脑的用户配置中，不会写入日志。"
+        )
+        warning.setWordWrap(True)
+        warning.setStyleSheet("color: #8A5A00; font-size: 11px;")
+        layout.addWidget(warning)
+
+        self.message = QLabel("")
+        self.message.setWordWrap(True)
+        self.message.setStyleSheet("color: #B42318; font-size: 11px;")
+        layout.addWidget(self.message)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        save = QPushButton("保存")
+        cancel.clicked.connect(self.reject)
+        save.clicked.connect(self._save)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+
+    def _hotkey_display(self) -> str:
+        if not self._hotkey_text:
+            return "尚未录制"
+        parsed = parse_qt_hotkey(self._hotkey_text)
+        return parsed.display if parsed is not None else self._hotkey_text
+
+    def _record_hotkey(self) -> None:
+        self._pause_hotkeys()
+        try:
+            dialog = HotkeyDialog(self._hotkey_text, self)
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
+                self._hotkey_text = dialog.result_text
+                self.hotkey_label.setText(self._hotkey_display())
+                self.message.setText("")
+        finally:
+            self._resume_hotkeys()
+
+    def _save(self) -> None:
+        try:
+            name = clean_custom_name(self.name_edit.text())
+            script = clean_custom_script(self.script_edit.toPlainText())
+        except ValueError as exc:
+            self.message.setText(str(exc))
+            return
+        name_error = self._validate_name(name)
+        if name_error:
+            self.message.setText(name_error)
+            return
+        if not self._hotkey_text:
+            self.message.setText("请先录制一个全局快捷键。")
+            return
+        hotkey_error = self._validate_hotkey(self._hotkey_text)
+        if hotkey_error:
+            self.message.setText(hotkey_error)
+            return
+        self.result_name = name
+        self.result_hotkey = self._hotkey_text
+        self.result_script = script
+        self.accept()
+
+
 class DragHeader(QWidget):
     """Title area that lets a frameless popup move via the compositor or a fallback drag."""
 
@@ -1252,8 +1509,6 @@ class MainWindow(QMainWindow):
         self._show_paired_card: bool | None = None
         self._last_hotkey_state = "starting"
         self._input_hotkey_active = False
-        self._gesture_hotkey_active = False
-        self._boss_hotkey_active = False
         self._autostart_busy = False
         self._autostart_status = AutostartStatus("error", "正在检测登录自启动状态…", False)
         self._suppress_deactivate_until = 0.0
@@ -1262,12 +1517,15 @@ class MainWindow(QMainWindow):
         self._hotkey_hint_timer.setInterval(HOTKEY_HINT_DELAY_MS)
         self._hotkey_hint_timer.timeout.connect(self._show_hotkey_hint)
         self.tray: QSystemTrayIcon | None = None
-        self.input_hotkey = InputHotkey(self.controller.config.hotkey_preferred, self)
-        self.gesture_hotkey = InputHotkey(self.controller.config.swipe_hotkey_preferred, self)
-        self.boss_hotkey = InputHotkey(self.controller.config.boss_hotkey_preferred, self)
-        self._hotkey_display = self.input_hotkey.display
-        self._gesture_hotkey_display = self.gesture_hotkey.display
-        self._boss_hotkey_display = self.boss_hotkey.display
+        self.input_hotkeys: InputHotkey | None = None
+        self._custom_hotkey_status: dict[str, str] = {}
+        self._hotkey_display = self._display_for(self.controller.config.hotkey_preferred)
+        self._gesture_hotkey_display = self._display_for(
+            self.controller.config.swipe_hotkey_preferred
+        )
+        self._boss_hotkey_display = self._display_for(
+            self.controller.config.boss_hotkey_preferred
+        )
 
         self.setWindowTitle(APP_NAME_ZH)
         self.setWindowIcon(app_icon())
@@ -1448,6 +1706,39 @@ class MainWindow(QMainWindow):
         hotkey_layout.addLayout(boss_row)
         root.addWidget(hotkey_card)
 
+        custom_card, custom_layout = _card("自定义命令")
+        custom_hint = QLabel(
+            "名称 + 快捷键 + sh 脚本。触发后经已配对的回环 ADB 在手机上执行。"
+        )
+        custom_hint.setObjectName("mutedLabel")
+        custom_hint.setWordWrap(True)
+        custom_layout.addWidget(custom_hint)
+        self.custom_list = QListWidget()
+        self.custom_list.setObjectName("compactList")
+        self.custom_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.custom_list.setMinimumHeight(38)
+        self.custom_list.setMaximumHeight(92)
+        self.custom_list.itemSelectionChanged.connect(self._update_buttons)
+        self.custom_list.itemDoubleClicked.connect(lambda _item: self._run_selected_custom())
+        custom_layout.addWidget(self.custom_list)
+        custom_buttons = QHBoxLayout()
+        custom_buttons.setSpacing(6)
+        self.add_custom_button = QPushButton("添加命令")
+        self.run_custom_button = QPushButton("执行")
+        self.edit_custom_button = QPushButton("编辑")
+        self.delete_custom_button = QPushButton("删除")
+        self.add_custom_button.clicked.connect(self._add_custom_command)
+        self.run_custom_button.clicked.connect(self._run_selected_custom)
+        self.edit_custom_button.clicked.connect(self._edit_selected_custom)
+        self.delete_custom_button.clicked.connect(self._delete_selected_custom)
+        custom_buttons.addWidget(self.add_custom_button)
+        custom_buttons.addStretch(1)
+        custom_buttons.addWidget(self.run_custom_button)
+        custom_buttons.addWidget(self.edit_custom_button)
+        custom_buttons.addWidget(self.delete_custom_button)
+        custom_layout.addLayout(custom_buttons)
+        root.addWidget(custom_card)
+
         autostart_card, autostart_layout = _card("开机启动")
         self.autostart_checkbox = QCheckBox("登录时自动启动 PhoneLock")
         self.autostart_checkbox.setEnabled(False)
@@ -1614,21 +1905,99 @@ class MainWindow(QMainWindow):
         self.controller.gestureFinished.connect(self._on_gesture_finished)
         self.controller.bossStarted.connect(self._on_boss_started)
         self.controller.bossFinished.connect(self._on_boss_finished)
+        self.controller.customCommandStarted.connect(self._on_custom_started)
+        self.controller.customCommandFinished.connect(self._on_custom_finished)
         self.controller.warning.connect(self._on_warning)
         self.controller.stateChanged.connect(self._refresh)
         if self.windows_hotkeys is not None:
-            self.windows_hotkeys.lockActivated.connect(self.controller.lock_active)
-            self.windows_hotkeys.swipeActivated.connect(self.controller.gesture_active)
-            self.windows_hotkeys.bossActivated.connect(self.controller.boss_toggle_active)
+            self.windows_hotkeys.activated.connect(self._dispatch_hotkey)
             self.windows_hotkeys.statusChanged.connect(self._on_windows_hotkey_status)
         else:
             self.portal.statusChanged.connect(self._on_hotkey_status)
             self.portal.activated.connect(self.controller.lock_active)
-            self.input_hotkey.activated.connect(self.controller.lock_active)
-            self.gesture_hotkey.activated.connect(self.controller.gesture_active)
-            self.boss_hotkey.activated.connect(self.controller.boss_toggle_active)
 
     # -------------------------------------------------------------- utilities
+    @staticmethod
+    def _display_for(text: str) -> str:
+        parsed = parse_qt_hotkey(text)
+        return parsed.display if parsed is not None else text
+
+    def _selected_custom_id(self) -> str | None:
+        if not hasattr(self, "custom_list"):
+            return None
+        return self._selected_id(self.custom_list)
+
+    def _custom_action(self, action_id: str) -> CustomAction | None:
+        return next(
+            (
+                action
+                for action in self.controller.config.custom_actions
+                if action.action_id == action_id
+            ),
+            None,
+        )
+
+    def _dispatch_hotkey(self, action_id: str) -> None:
+        if action_id == "lock":
+            self.controller.lock_active()
+        elif action_id == "swipe":
+            self.controller.gesture_active()
+        elif action_id == "boss":
+            self.controller.boss_toggle_active()
+        else:
+            self.controller.custom_command_active(action_id)
+
+    def _validate_name(
+        self, name: str, editing_id: str | None = None
+    ) -> str | None:
+        folded = name.casefold()
+        for action in self.controller.config.custom_actions:
+            if action.action_id != editing_id and action.name.casefold() == folded:
+                return f"已有同名的自定义命令：{action.name}"
+        return None
+
+    def _validate_hotkey_text(
+        self,
+        text: str,
+        *,
+        editing_id: str | None = None,
+        editing_builtin: str | None = None,
+    ) -> str | None:
+        parsed = parse_qt_hotkey(text)
+        if parsed is None:
+            return "无法识别这个组合键，请换一个（例如 Ctrl+Alt+L）。"
+        safety = validate_hotkey_safety(parsed)
+        if safety is not None:
+            return safety
+        builtin = (
+            ("lock", "锁屏", self.controller.config.hotkey_preferred),
+            ("swipe", "下滑", self.controller.config.swipe_hotkey_preferred),
+            ("boss", "老板键", self.controller.config.boss_hotkey_preferred),
+        )
+        for key, label, hotkey in builtin:
+            if key == editing_builtin:
+                continue
+            other = parse_qt_hotkey(hotkey)
+            if other is not None and other.key_label == parsed.key_label:
+                return f"按键 {parsed.key_label} 已用于{label}快捷键，请换一个主键。"
+        for action in self.controller.config.custom_actions:
+            if action.action_id == editing_id:
+                continue
+            other = parse_qt_hotkey(action.hotkey)
+            if other is not None and other.key_label == parsed.key_label:
+                return f"按键 {parsed.key_label} 已用于自定义命令「{action.name}」。"
+        return None
+
+    def _pause_hotkeys(self) -> None:
+        self._hotkey_hint_timer.stop()
+        if self.windows_hotkeys is not None:
+            self.windows_hotkeys.stop(join=True)
+        else:
+            if self.input_hotkeys is not None:
+                self.input_hotkeys.stop()
+            self.portal.stop(join=True)
+        self._input_hotkey_active = False
+
     def show_window(self) -> None:
         self.adjustSize()
         self._position_popup()
@@ -1773,7 +2142,42 @@ class MainWindow(QMainWindow):
                 f"{APP_NAME_ZH} · {active_name} · 锁屏 {self._hotkey_display}"
                 f" / 下滑 {self._gesture_hotkey_display} / 老板键 {self._boss_hotkey_display}"
             )
+        self._refresh_custom_list()
         self._update_buttons()
+
+    def _refresh_custom_list(self) -> None:
+        actions = self.controller.config.custom_actions
+        signature = tuple(
+            (
+                action.action_id,
+                action.name,
+                action.hotkey,
+                self._custom_hotkey_status.get(action.action_id, ""),
+            )
+            for action in actions
+        )
+        if self._signatures.get("custom") == signature:
+            return
+        self._signatures["custom"] = signature
+        selected = self._selected_custom_id()
+        self.custom_list.blockSignals(True)
+        self.custom_list.clear()
+        for action in actions:
+            display = self._display_for(action.hotkey)
+            status = self._custom_hotkey_status.get(action.action_id)
+            suffix = ""
+            if status in {"conflict", "unavailable"}:
+                suffix = "  · 快捷键不可用"
+            item = QListWidgetItem(f"{action.name}  ·  {display}{suffix}")
+            item.setData(Qt.ItemDataRole.UserRole, action.action_id)
+            self.custom_list.addItem(item)
+        if not actions:
+            placeholder = QListWidgetItem("还没有自定义命令")
+            placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.custom_list.addItem(placeholder)
+        elif selected:
+            self._reselect(self.custom_list, selected)
+        self.custom_list.blockSignals(False)
 
     @staticmethod
     def _reselect(widget: QListWidget, device_id: str) -> None:
@@ -1801,6 +2205,13 @@ class MainWindow(QMainWindow):
         nearby_selected = self._selected_nearby_peer() is not None
         self.pair_button.setEnabled(nearby_selected and not self.controller.pair_busy)
         self.manual_button.setEnabled(not self.controller.pair_busy)
+        selected_custom = self._selected_custom_id()
+        self.run_custom_button.setEnabled(selected_custom is not None)
+        self.edit_custom_button.setEnabled(selected_custom is not None)
+        self.delete_custom_button.setEnabled(selected_custom is not None)
+        self.add_custom_button.setEnabled(
+            len(self.controller.config.custom_actions) < MAX_CUSTOM_ACTIONS
+        )
 
     # --------------------------------------------------------------- actions
     def _set_selected_active(self) -> None:
@@ -1876,6 +2287,114 @@ class MainWindow(QMainWindow):
         self.controller.start_pairing(host, port)
         self._update_buttons()
 
+    # ---------------------------------------------------------- custom actions
+    def _add_custom_command(self) -> None:
+        if len(self.controller.config.custom_actions) >= MAX_CUSTOM_ACTIONS:
+            self.result_label.setText(f"自定义命令最多 {MAX_CUSTOM_ACTIONS} 条。")
+            return
+        self.show_window()
+        dialog = CustomCommandDialog(
+            None,
+            pause_hotkeys=self._pause_hotkeys,
+            resume_hotkeys=self.start_hotkeys,
+            validate_hotkey=self._validate_hotkey_text,
+            validate_name=self._validate_name,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        action = CustomAction(
+            new_action_id(),
+            dialog.result_name,
+            dialog.result_hotkey,
+            dialog.result_script,
+        )
+        previous = list(self.controller.config.custom_actions)
+        self.controller.config.custom_actions.append(action)
+        try:
+            save_config(self.controller.config)
+        except ConfigError as exc:
+            self.controller.config.custom_actions = previous
+            self.result_label.setText(f"保存自定义命令失败：{exc}")
+            return
+        self._custom_hotkey_status.pop(action.action_id, None)
+        self._signatures.pop("custom", None)
+        self.result_label.setText(f"已添加自定义命令「{action.name}」。")
+        self._refresh_custom_list()
+        self.start_hotkeys()
+
+    def _edit_selected_custom(self) -> None:
+        action_id = self._selected_custom_id()
+        action = self._custom_action(action_id) if action_id else None
+        if action is None:
+            return
+        self.show_window()
+        dialog = CustomCommandDialog(
+            action,
+            pause_hotkeys=self._pause_hotkeys,
+            resume_hotkeys=self.start_hotkeys,
+            validate_hotkey=lambda text: self._validate_hotkey_text(
+                text, editing_id=action.action_id
+            ),
+            validate_name=lambda name: self._validate_name(name, action.action_id),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        previous = list(self.controller.config.custom_actions)
+        for item in self.controller.config.custom_actions:
+            if item.action_id == action.action_id:
+                item.name = dialog.result_name
+                item.hotkey = dialog.result_hotkey
+                item.script = dialog.result_script
+                break
+        try:
+            save_config(self.controller.config)
+        except ConfigError as exc:
+            self.controller.config.custom_actions = previous
+            self.result_label.setText(f"保存自定义命令失败：{exc}")
+            return
+        self._custom_hotkey_status.pop(action.action_id, None)
+        self._signatures.pop("custom", None)
+        self.result_label.setText(f"已更新自定义命令「{dialog.result_name}」。")
+        self._refresh_custom_list()
+        self.start_hotkeys()
+
+    def _delete_selected_custom(self) -> None:
+        action_id = self._selected_custom_id()
+        action = self._custom_action(action_id) if action_id else None
+        if action is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "删除自定义命令",
+            f"删除自定义命令「{action.name}」及其脚本和快捷键？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        previous = list(self.controller.config.custom_actions)
+        self.controller.config.custom_actions = [
+            item for item in previous if item.action_id != action.action_id
+        ]
+        try:
+            save_config(self.controller.config)
+        except ConfigError as exc:
+            self.controller.config.custom_actions = previous
+            self.result_label.setText(f"删除自定义命令失败：{exc}")
+            return
+        self._custom_hotkey_status.pop(action.action_id, None)
+        self._signatures.pop("custom", None)
+        self.result_label.setText(f"已删除自定义命令「{action.name}」。")
+        self._refresh_custom_list()
+        self.start_hotkeys()
+
+    def _run_selected_custom(self) -> None:
+        action_id = self._selected_custom_id()
+        if action_id:
+            self.controller.custom_command_active(action_id)
+
     def _on_prompt_requested(self, handle: PairPromptHandle) -> None:
         if handle.answered:
             return
@@ -1941,6 +2460,21 @@ class MainWindow(QMainWindow):
             self.result_label.setText(f"{name}：{message}")
         self._refresh()
 
+    def _on_custom_started(self, action_id: str, action_name: str, phone_name: str) -> None:
+        self.result_label.setText(f"正在让「{phone_name}」执行「{action_name}」…")
+        self._update_buttons()
+
+    def _on_custom_finished(self, report: CommandReport) -> None:
+        success, message = command_message(report.outcome)
+        if report.phone_name:
+            if success:
+                self.result_label.setText(f"「{report.action_name}」{message}（{report.phone_name}）")
+            else:
+                self.result_label.setText(f"「{report.action_name}」：{report.phone_name}：{message}")
+        else:
+            self.result_label.setText(f"「{report.action_name}」：{message}")
+        self._refresh()
+
     def _on_warning(self, message: str) -> None:
         self.result_label.setText(message)
 
@@ -1985,20 +2519,24 @@ class MainWindow(QMainWindow):
             self.autostart_label.setText(f"{note}\n{autostart_status_text(status)}")
 
     # ---------------------------------------------------------------- hotkey
+    def _hotkey_bindings(self) -> dict[str, str]:
+        config = self.controller.config
+        bindings = {
+            "lock": config.hotkey_preferred,
+            "swipe": config.swipe_hotkey_preferred,
+            "boss": config.boss_hotkey_preferred,
+        }
+        bindings.update(
+            {action.action_id: action.hotkey for action in config.custom_actions}
+        )
+        return bindings
+
     def start_hotkeys(self) -> None:
         """Start Windows registered hotkeys, or evdev/portal on Linux."""
         if self.windows_hotkeys is not None:
             self._start_windows_hotkeys()
             return
-        lock_ok = self._try_start_input_hotkey()
-        self._try_start_gesture_hotkey()
-        self._try_start_boss_hotkey()
-        if lock_ok:
-            return
-        self.edit_hotkey_button.setVisible(True)
-        self.retry_hotkey_button.setVisible(True)
-        self.shortcut_settings_button.setVisible(True)
-        self.portal.start(self.controller.config.hotkey_preferred)
+        self._start_linux_hotkeys()
 
     def _start_windows_hotkeys(self) -> None:
         manager = self.windows_hotkeys
@@ -2017,13 +2555,14 @@ class MainWindow(QMainWindow):
         self.gesture_hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
         self.boss_hotkey_label.setText("老板键：正在注册…")
         self.boss_hotkey_label.setToolTip("正在向 Windows 注册全局快捷键。")
-        manager.start(
-            self.controller.config.hotkey_preferred,
-            self.controller.config.swipe_hotkey_preferred,
-            self.controller.config.boss_hotkey_preferred,
-        )
+        manager.start_bindings(self._hotkey_bindings())
 
     def _on_windows_hotkey_status(self, binding: str, state: str, detail: str) -> None:
+        if binding not in {"lock", "swipe", "boss"}:
+            self._custom_hotkey_status[binding] = state
+            self._signatures.pop("custom", None)
+            self._refresh_custom_list()
+            return
         is_lock = binding == "lock"
         is_boss = binding == "boss"
         label = self.hotkey_label if is_lock else (self.boss_hotkey_label if is_boss else self.gesture_hotkey_label)
@@ -2055,75 +2594,56 @@ class MainWindow(QMainWindow):
         if is_lock:
             self.retry_hotkey_button.setEnabled(True)
 
-    def _try_start_input_hotkey(self) -> bool:
+    def _start_linux_hotkeys(self) -> None:
+        """Use one evdev reader for every configured chord, with portal fallback."""
+        self.edit_hotkey_button.setVisible(True)
+        self.retry_hotkey_button.setVisible(True)
+        self.shortcut_settings_button.setVisible(False)
         if not self.controller.config.input_hotkey_enabled:
-            return False
-        ok, message = self.input_hotkey.start()
+            message = "未启用系统键盘监听"
+            ok = False
+        else:
+            old = self.input_hotkeys
+            if old is not None:
+                old.stop()
+                old.deleteLater()
+            self.input_hotkeys = InputHotkey(self._hotkey_bindings(), self)
+            self.input_hotkeys.triggered.connect(self._dispatch_hotkey)
+            ok, message = self.input_hotkeys.start()
         if not ok:
-            log.info("evdev hotkey unavailable: %s", message)
-            return False
+            log.info("evdev hotkeys unavailable: %s", message)
+            self._input_hotkey_active = False
+            for label in (self.hotkey_label, self.gesture_hotkey_label, self.boss_hotkey_label):
+                label.setText("不可用")
+                label.setToolTip(message)
+            self.hotkey_label.setText("锁屏：不可用")
+            self.gesture_hotkey_label.setText("下滑：不可用")
+            self.boss_hotkey_label.setText("老板键：不可用")
+            for action in self.controller.config.custom_actions:
+                self._custom_hotkey_status[action.action_id] = "unavailable"
+            self._signatures.pop("custom", None)
+            self._refresh_custom_list()
+            self.portal.start(self.controller.config.hotkey_preferred)
+            return
+
         self.portal.stop(join=False)
         self._input_hotkey_active = True
         self._last_hotkey_state = "input"
-        self._hotkey_display = self.input_hotkey.display
         self._hotkey_hint_timer.stop()
-        log.info("global hotkey uses evdev listener (%s)", self.input_hotkey.display)
-        self.hotkey_label.setText(f"锁屏：{self.input_hotkey.display}")
+        self.hotkey_label.setText(f"锁屏：{self._hotkey_display}")
         self.hotkey_label.setToolTip("系统键盘监听")
-        self.edit_hotkey_button.setVisible(True)
-        self.retry_hotkey_button.setVisible(False)
-        self.shortcut_settings_button.setVisible(False)
-        return True
-
-    def _try_start_gesture_hotkey(self) -> bool:
-        if not self.controller.config.input_hotkey_enabled:
-            self._gesture_hotkey_active = False
-            self.gesture_hotkey_label.setText("下滑：不可用")
-            self.gesture_hotkey_label.setToolTip("未启用系统键盘监听")
-            return False
-        ok, message = self.gesture_hotkey.start()
-        if not ok:
-            self._gesture_hotkey_active = False
-            log.info("evdev swipe hotkey unavailable: %s", message)
-            self.gesture_hotkey_label.setText("下滑：不可用")
-            self.gesture_hotkey_label.setToolTip(message)
-            return False
-        self._gesture_hotkey_active = True
-        self._gesture_hotkey_display = self.gesture_hotkey.display
-        log.info("swipe hotkey uses evdev listener (%s)", self.gesture_hotkey.display)
-        self.gesture_hotkey_label.setText(f"下滑：{self.gesture_hotkey.display}")
+        self.gesture_hotkey_label.setText(f"下滑：{self._gesture_hotkey_display}")
         self.gesture_hotkey_label.setToolTip("系统键盘监听，上滑切到下一个短视频")
-        return True
-
-    def _try_start_boss_hotkey(self) -> bool:
-        if not self.controller.config.input_hotkey_enabled:
-            self._boss_hotkey_active = False
-            self.boss_hotkey_label.setText("老板键：不可用")
-            self.boss_hotkey_label.setToolTip("未启用系统键盘监听")
-            return False
-        ok, message = self.boss_hotkey.start()
-        if not ok:
-            self._boss_hotkey_active = False
-            log.info("evdev boss hotkey unavailable: %s", message)
-            self.boss_hotkey_label.setText("老板键：不可用")
-            self.boss_hotkey_label.setToolTip(message)
-            return False
-        self._boss_hotkey_active = True
-        self._boss_hotkey_display = self.boss_hotkey.display
-        log.info("boss hotkey uses evdev listener (%s)", self.boss_hotkey.display)
-        self.boss_hotkey_label.setText(f"老板键：{self.boss_hotkey.display}")
+        self.boss_hotkey_label.setText(f"老板键：{self._boss_hotkey_display}")
         self.boss_hotkey_label.setToolTip("系统键盘监听，按一次回桌面，再按一次返回上一个应用")
-        return True
+        self.retry_hotkey_button.setVisible(False)
+        for action in self.controller.config.custom_actions:
+            self._custom_hotkey_status[action.action_id] = "registered"
+        self._signatures.pop("custom", None)
+        self._refresh_custom_list()
+        log.info("global hotkeys use one evdev listener (%d chords)", len(self._hotkey_bindings()))
 
     def _on_hotkey_status(self, state: str, trigger: str, detail: str) -> None:
-        if self._input_hotkey_active:
-            if state != "bound":
-                return
-            self.input_hotkey.stop()
-            self._input_hotkey_active = False
-            self.edit_hotkey_button.setVisible(True)
-            self.retry_hotkey_button.setVisible(True)
-            self.shortcut_settings_button.setVisible(True)
         self._last_hotkey_state = state
         self._hotkey_hint_timer.stop()
         if state == "starting":
@@ -2175,63 +2695,23 @@ class MainWindow(QMainWindow):
             self.result_label.setText(f"请手动打开 KDE 快捷键设置；命令：{fallback} lock")
 
     def _retry_hotkey(self) -> None:
-        if self.windows_hotkeys is not None:
-            self._start_windows_hotkeys()
-            return
-        lock_ok = self._try_start_input_hotkey()
-        self._try_start_gesture_hotkey()
-        self._try_start_boss_hotkey()
-        if lock_ok:
-            return
-        self.portal.start(self.controller.config.hotkey_preferred)
-
-    def _replace_input_hotkey(self, text: str) -> None:
-        old = self.input_hotkey
-        old.stop()
-        old.deleteLater()
-        self.input_hotkey = InputHotkey(text, self)
-        self.input_hotkey.activated.connect(self.controller.lock_active)
-
-    def _replace_gesture_hotkey(self, text: str) -> None:
-        old = self.gesture_hotkey
-        old.stop()
-        old.deleteLater()
-        self.gesture_hotkey = InputHotkey(text, self)
-        self.gesture_hotkey.activated.connect(self.controller.gesture_active)
-
-    def _replace_boss_hotkey(self, text: str) -> None:
-        old = self.boss_hotkey
-        old.stop()
-        old.deleteLater()
-        self.boss_hotkey = InputHotkey(text, self)
-        self.boss_hotkey.activated.connect(self.controller.boss_toggle_active)
+        self._pause_hotkeys()
+        self.start_hotkeys()
 
     def edit_hotkey(self) -> None:
         """Open the recorder while the current global listener is paused."""
         self.show_window()
         old_text = self.controller.config.hotkey_preferred
-        self._input_hotkey_active = False
-        self._gesture_hotkey_active = False
-        self._boss_hotkey_active = False
-        if self.windows_hotkeys is not None:
-            self.windows_hotkeys.stop(join=True)
-        else:
-            self.input_hotkey.stop()
-            self.gesture_hotkey.stop()
-            self.boss_hotkey.stop()
-            self.portal.stop(join=True)
-        self._hotkey_hint_timer.stop()
+        self._pause_hotkeys()
         self.hotkey_label.setText("正在修改锁屏快捷键…")
 
         dialog = HotkeyDialog(old_text, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
             new_text = dialog.result_text
             if new_text != old_text:
-                if new_text in (
-                    self.controller.config.swipe_hotkey_preferred,
-                    self.controller.config.boss_hotkey_preferred,
-                ):
-                    self.result_label.setText("锁屏快捷键不能和下滑/老板键快捷键相同。")
+                error = self._validate_hotkey_text(new_text, editing_builtin="lock")
+                if error:
+                    self.result_label.setText(error)
                 else:
                     old_config = self.controller.config.hotkey_preferred
                     self.controller.config.hotkey_preferred = new_text
@@ -2242,8 +2722,6 @@ class MainWindow(QMainWindow):
                         self.result_label.setText(f"保存快捷键失败：{exc}")
                         self.start_hotkeys()
                         return
-                    if self.windows_hotkeys is None:
-                        self._replace_input_hotkey(new_text)
                     new_hotkey = parse_qt_hotkey(new_text)
                     display = new_hotkey.display if new_hotkey is not None else new_text
                     self._hotkey_display = display
@@ -2254,28 +2732,16 @@ class MainWindow(QMainWindow):
         """Open the recorder for the optional swipe hotkey with both listeners paused."""
         self.show_window()
         old_text = self.controller.config.swipe_hotkey_preferred
-        self._input_hotkey_active = False
-        self._gesture_hotkey_active = False
-        self._boss_hotkey_active = False
-        if self.windows_hotkeys is not None:
-            self.windows_hotkeys.stop(join=True)
-        else:
-            self.input_hotkey.stop()
-            self.gesture_hotkey.stop()
-            self.boss_hotkey.stop()
-            self.portal.stop(join=True)
-        self._hotkey_hint_timer.stop()
+        self._pause_hotkeys()
         self.gesture_hotkey_label.setText("正在修改下滑快捷键…")
 
         dialog = HotkeyDialog(old_text, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
             new_text = dialog.result_text
             if new_text != old_text:
-                if new_text in (
-                    self.controller.config.hotkey_preferred,
-                    self.controller.config.boss_hotkey_preferred,
-                ):
-                    self.result_label.setText("下滑快捷键不能和锁屏/老板键快捷键相同。")
+                error = self._validate_hotkey_text(new_text, editing_builtin="swipe")
+                if error:
+                    self.result_label.setText(error)
                 else:
                     old_config = self.controller.config.swipe_hotkey_preferred
                     self.controller.config.swipe_hotkey_preferred = new_text
@@ -2286,8 +2752,6 @@ class MainWindow(QMainWindow):
                         self.result_label.setText(f"保存下滑快捷键失败：{exc}")
                         self.start_hotkeys()
                         return
-                    if self.windows_hotkeys is None:
-                        self._replace_gesture_hotkey(new_text)
                     new_hotkey = parse_qt_hotkey(new_text)
                     display = new_hotkey.display if new_hotkey is not None else new_text
                     self._gesture_hotkey_display = display
@@ -2298,28 +2762,16 @@ class MainWindow(QMainWindow):
         """Open the recorder for the boss-key toggle with all listeners paused."""
         self.show_window()
         old_text = self.controller.config.boss_hotkey_preferred
-        self._input_hotkey_active = False
-        self._gesture_hotkey_active = False
-        self._boss_hotkey_active = False
-        if self.windows_hotkeys is not None:
-            self.windows_hotkeys.stop(join=True)
-        else:
-            self.input_hotkey.stop()
-            self.gesture_hotkey.stop()
-            self.boss_hotkey.stop()
-            self.portal.stop(join=True)
-        self._hotkey_hint_timer.stop()
+        self._pause_hotkeys()
         self.boss_hotkey_label.setText("正在修改老板键快捷键…")
 
         dialog = HotkeyDialog(old_text, self)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.result_text:
             new_text = dialog.result_text
             if new_text != old_text:
-                if new_text in (
-                    self.controller.config.hotkey_preferred,
-                    self.controller.config.swipe_hotkey_preferred,
-                ):
-                    self.result_label.setText("老板键快捷键不能和锁屏/下滑快捷键相同。")
+                error = self._validate_hotkey_text(new_text, editing_builtin="boss")
+                if error:
+                    self.result_label.setText(error)
                 else:
                     old_config = self.controller.config.boss_hotkey_preferred
                     self.controller.config.boss_hotkey_preferred = new_text
@@ -2330,8 +2782,6 @@ class MainWindow(QMainWindow):
                         self.result_label.setText(f"保存老板键快捷键失败：{exc}")
                         self.start_hotkeys()
                         return
-                    if self.windows_hotkeys is None:
-                        self._replace_boss_hotkey(new_text)
                     new_hotkey = parse_qt_hotkey(new_text)
                     display = new_hotkey.display if new_hotkey is not None else new_text
                     self._boss_hotkey_display = display
@@ -2365,9 +2815,8 @@ class MainWindow(QMainWindow):
         if self.windows_hotkeys is not None:
             self.windows_hotkeys.stop(join=True)
         else:
-            self.input_hotkey.stop()
-            self.gesture_hotkey.stop()
-            self.boss_hotkey.stop()
+            if self.input_hotkeys is not None:
+                self.input_hotkeys.stop()
             self.portal.stop(join=True)
         self.controller.stop()
         if self.tray is not None:

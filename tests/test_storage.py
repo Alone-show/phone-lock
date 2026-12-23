@@ -6,7 +6,7 @@ import stat
 
 import pytest
 
-from phonelock.config import load_config, save_config
+from phonelock.config import CustomAction, load_config, save_config
 from phonelock.errors import ConfigError
 from phonelock.pairing import PairSuccess, PeerInfo
 from phonelock.storage import atomic_write_json
@@ -41,6 +41,52 @@ def test_corrupt_config_raises(tmp_path) -> None:
     path.write_text("{bad", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)
+
+
+def test_custom_commands_roundtrip_and_legacy_compatibility(tmp_path) -> None:
+    path = tmp_path / "config.json"
+    config = load_config(path)
+    assert config.custom_actions == []
+    config.custom_actions.append(
+        CustomAction("cmd-1", "打开微信", "CTRL+ALT+W", "am start -n com.example/.Main\n")
+    )
+    save_config(config, path)
+    again = load_config(path)
+    assert [action.to_dict() for action in again.custom_actions] == [
+        {
+            "id": "cmd-1",
+            "name": "打开微信",
+            "hotkey": "CTRL+ALT+W",
+            "script": "am start -n com.example/.Main\n",
+        }
+    ]
+
+    data = json.loads(path.read_text("utf-8"))
+    data.pop("custom_actions")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_config(path).custom_actions == []
+
+
+def test_custom_command_validation(tmp_path) -> None:
+    path = tmp_path / "config.json"
+    config = load_config(path)
+    base = CustomAction("cmd-1", "打开微信", "CTRL+ALT+W", "echo ok")
+    config.custom_actions.append(base)
+    save_config(config, path)
+    original = json.loads(path.read_text("utf-8"))
+
+    bad_cases = [
+        [base.to_dict(), {**base.to_dict(), "id": "cmd-2"}],  # duplicate name/hotkey
+        [{**base.to_dict(), "hotkey": "CTRL+ALT+L"}],  # built-in key main key
+        [{**base.to_dict(), "name": "bad\nname"}],
+        [{**base.to_dict(), "script": "x" * 9000}],
+        [{**base.to_dict(), "script": ""}],
+    ]
+    for actions in bad_cases:
+        data = dict(original, custom_actions=actions)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_config(path)
 
 
 def test_atomic_write_replaces_existing(tmp_path) -> None:

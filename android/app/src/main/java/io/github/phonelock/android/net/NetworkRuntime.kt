@@ -31,6 +31,7 @@ class NetworkRuntime(
     private val store: PairingStore,
     private val deviceState: LockDeviceState,
     private val gestureState: GestureDeviceState,
+    private val commandState: CommandDeviceState,
     private val isAppVisible: () -> Boolean,
     private val onPairingOutcome: (PairingOutcome) -> Unit,
     private val onIncomingPairingRejected: (String) -> Unit,
@@ -49,6 +50,7 @@ class NetworkRuntime(
     )
     private val lockHandler = LockRequestHandler(identity.deviceId, store::find, deviceState)
     private val gestureHandler = GestureRequestHandler(identity.deviceId, store::find, gestureState)
+    private val commandHandler = CommandRequestHandler(identity.deviceId, store::find, commandState)
     private var server: TcpServer? = null
     private var discovery: UdpDiscovery? = null
     private var started = false
@@ -113,6 +115,7 @@ class NetworkRuntime(
                 "pair_hello" -> handlePairHello(socket, first, acceptedAt)
                 "lock_begin" -> lockHandler.handle(socket, first)
                 "gesture_begin" -> gestureHandler.handle(socket, first)
+                "command_begin" -> commandHandler.handle(socket, first)
                 else -> Unit // Unknown/invalid messages are disconnected without a reply.
             }
         } catch (exc: CancellationException) {

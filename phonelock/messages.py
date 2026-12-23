@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .command import CommandOutcome
 from .gesture import GestureOutcome
 from .lock import LockOutcome
 
@@ -109,3 +110,33 @@ def pair_message(reason: str | None) -> str:
     if direct is not None:
         return direct
     return f"配对失败（{reason}）。"
+
+
+COMMAND_MESSAGES: dict[str, str] = {
+    "offline": "手机不在线。请确认手机与电脑在同一 Wi-Fi，且手机 App 的锁屏服务已开启。",
+    "unconfirmed": "命令已发送，但未收到手机确认；脚本可能已执行。",
+    "unknown_peer": "手机不认识这台电脑，可能已经解除配对。请重新配对。",
+    "malformed": "手机返回了无法识别的响应，无法确认命令结果。请确认手机端已更新。",
+    "invalid_arguments": "内部参数无效，命令没有发出。",
+    "no_phone": "还没有选择目标手机，请先完成配对。",
+    "rejected": "手机拒绝了命令请求。",
+    "busy": "手机正在执行其他脚本，请稍后再试。",
+    "commands_disabled": "手机没有允许电脑执行自定义脚本，请在手机 App 的 ADB 区域开启。",
+    "adb_required": "手机未配对回环 ADB，或无线调试暂不可用。请在手机 App 完成 ADB 配对。",
+    "timeout": "手机执行超时；脚本可能已执行，结果不确定。",
+    "execution_error": "手机无法启动或完成这次脚本执行。",
+    "already_running": "这条命令还在执行，请等它结束后再试。",
+    "unknown": "执行命令失败。",
+}
+
+
+def command_message(outcome: CommandOutcome) -> tuple[bool, str]:
+    """Return (is_success, message) for a custom shell command."""
+    if outcome.success:
+        return True, "执行成功。"
+    if outcome.verified and outcome.status == "failed":
+        return False, f"执行失败（退出码 {outcome.exit_code}）。"
+    template = COMMAND_MESSAGES.get(outcome.status)
+    if template is None:
+        return False, f"执行失败（{outcome.status}）。"
+    return False, template
